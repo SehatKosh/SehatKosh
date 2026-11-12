@@ -15,8 +15,8 @@ ios/
 *.tsbuildinfo
 .turbo/
 .env
-.env.*
 .env.local
+.env.*.local
 !.env.example
 !**/.env.example
 *.log

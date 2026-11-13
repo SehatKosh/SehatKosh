@@ -4,6 +4,7 @@ module.exports = {
   content: [
     "./app/**/*.{ts,tsx}",
     "./components/**/*.{ts,tsx}",
-    "../../packages/**/*.{ts,tsx,js,jsx}",
+    "../../packages/mock-data/src/**/*.{ts,tsx}",
+    "../../packages/types/src/**/*.{ts,tsx}",
   ],
 };

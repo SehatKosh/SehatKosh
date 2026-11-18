@@ -30,3 +30,5 @@ coverage/
 
 .env
 apps/mobile/.env
+*.apk
+build/

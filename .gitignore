@@ -27,3 +27,6 @@ __pycache__/
 coverage/
 .metro-cache/
 .vercel/
+
+.env
+apps/mobile/.env

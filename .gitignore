@@ -28,5 +28,6 @@ coverage/
 .metro-cache/
 .vercel/
 
-.env
 apps/mobile/.env
+*.apk
+build/

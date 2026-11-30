@@ -6,4 +6,3 @@ module.exports = {
     "./components/**/*.{ts,tsx}",
     "../../packages/types/src/**/*.{ts,tsx}",
   ],
-};

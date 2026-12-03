@@ -19,6 +19,8 @@ from app.api.v1.router import router as v1_router
 from app.api.fhir.r4 import router as fhir_r4_router
 
 
+import utils.transport
+import utils.session
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------

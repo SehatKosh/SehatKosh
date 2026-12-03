@@ -45,7 +45,7 @@ const AnimatedView = Animated.View as any;
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, telemetry, sevenDayBaseline } = usePatient();
+  const { patient, telemetry, sevenDayBaseline, encounters } = usePatient();
   const { initialQuery } = useLocalSearchParams<{ initialQuery?: string }>();
 
   const listRef = useRef<FlatList>(null);
@@ -278,7 +278,18 @@ export default function ChatScreen() {
 
       setMessages((prev) => [userMessage, ...prev]);
 
-      // Ground prompt in synchronized patient profile and live telemetry
+      // Ground prompt in synchronized patient profile, real OCR encounters, and live telemetry
+      const recentEncountersSummary = encounters.slice(0, 5).map(
+        (enc) =>
+          `${enc.date} (${enc.doctor}, ${enc.facility}): ${enc.summary}${
+            enc.medications.length > 0
+              ? ` | Meds: ${enc.medications
+                  .map((m) => `${m.name} ${m.strength} (${m.frequency})`)
+                  .join(", ")}`
+              : ""
+          }`
+      );
+
       const fullPrompt = buildGroundedPrompt(userText, true, {
         name: patient.fullName,
         age: patient.age,
@@ -289,6 +300,7 @@ export default function ChatScreen() {
         activeMedications: patient.activeMedications.map(
           (m) => `${m.name} ${m.dosage} (${m.frequency})`
         ),
+        recentEncountersSummary,
         telemetry: {
           steps: telemetry.steps,
           restingHr: telemetry.restingHr,
@@ -399,7 +411,7 @@ export default function ChatScreen() {
         abortControllerRef.current = null;
       }
     },
-    [input, selectedImage, health.status, patient, refreshHealth]
+    [input, selectedImage, health.status, patient, encounters, telemetry, sevenDayBaseline, refreshHealth]
   );
 
   const handleRetry = useCallback(

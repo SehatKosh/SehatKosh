@@ -3,17 +3,17 @@ import {
   Activity,
   CheckCircle2,
   ChevronRight,
-  Clock,
   CloudOff,
   Droplets,
+  FilePlus2,
   Plus,
   RefreshCw,
-  Ruler,
   Search,
   ShieldCheck,
   Weight,
 } from "lucide-react-native";
 import {
+  ActivityIndicator,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -23,85 +23,105 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
-import {
-  ClinicalEncounter,
-  MOCK_RECORDS,
-  groupByMonth,
-} from "../../services/mockRecords";
-import {
-  DEFAULT_PATIENT_ID,
-  getPatientEncounters,
-} from "../../services/apiClient";
+import { groupByMonth } from "../../services/mockRecords";
 import {
   OfflineScanItem,
   getOfflineQueue,
   startAutoSyncListener,
+  syncAllPendingItems,
 } from "../../services/offlineQueue";
-import { Allergy, AllergyModal, AllergyModalHandle } from "../../components/AllergyModal";
+import {
+  Allergy,
+  AllergyModal,
+  AllergyModalHandle,
+} from "../../components/AllergyModal";
 
 export default function RecordsScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient } = usePatient();
+  const {
+    patient,
+    encounters,
+    isRecordsLoading,
+    recordsError,
+    refreshRecords,
+  } = usePatient();
+  const { saved } = useLocalSearchParams<{ saved?: string }>();
 
   const [activeTab, setActiveTab] = useState<"history" | "profile">("history");
   const [search, setSearch] = useState("");
   const allergyModalRef = useRef<AllergyModalHandle>(null);
 
-  const [encounters, setEncounters] = useState<ClinicalEncounter[]>(MOCK_RECORDS);
   const [offlineQueue, setOfflineQueue] = useState<OfflineScanItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isLiveSync, setIsLiveSync] = useState(false);
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [showSavedToast, setShowSavedToast] = useState(saved === "1");
 
   const [allergies, setAllergies] = useState<(Allergy & { id: string })[]>([
-    { id: "a1", allergen: "Penicillin", reaction: "Severe Anaphylaxis", severity: "Severe" },
-    { id: "a2", allergen: "Sulfa Drugs", reaction: "Cutaneous Rash", severity: "Moderate" },
+    {
+      id: "a1",
+      allergen: "Penicillin",
+      reaction: "Severe Anaphylaxis",
+      severity: "Severe",
+    },
+    {
+      id: "a2",
+      allergen: "Sulfa Drugs",
+      reaction: "Cutaneous Rash",
+      severity: "Moderate",
+    },
   ]);
 
-  const loadEncounters = useCallback(async (isPull = false) => {
-    if (isPull) {
-      setIsRefreshing(true);
-    } else {
-      setIsLoading(true);
+  useEffect(() => {
+    if (saved === "1") {
+      setShowSavedToast(true);
+      const timer = setTimeout(() => setShowSavedToast(false), 4500);
+      return () => clearTimeout(timer);
     }
+  }, [saved]);
 
-    try {
-      const queue = await getOfflineQueue();
-      setOfflineQueue(queue);
-
-      const patientId = DEFAULT_PATIENT_ID;
-      const liveList = await getPatientEncounters(patientId);
-      if (liveList && liveList.length > 0) {
-        const liveIds = new Set(liveList.map((e) => e.id));
-        const merged = [...liveList, ...MOCK_RECORDS.filter((m) => !liveIds.has(m.id))];
-        setEncounters(merged);
-        setIsLiveSync(true);
-      } else {
-        setEncounters(MOCK_RECORDS);
+  const loadData = useCallback(
+    async (isPull = false) => {
+      if (isPull) setIsRefreshing(true);
+      try {
+        const queue = await getOfflineQueue();
+        setOfflineQueue(queue.filter((item) => item.status !== "SYNCED"));
+        await refreshRecords();
+      } finally {
+        if (isPull) setIsRefreshing(false);
       }
-    } catch {
-      setEncounters(MOCK_RECORDS);
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, []);
+    },
+    [refreshRecords]
+  );
 
   useEffect(() => {
-    loadEncounters();
-  }, [loadEncounters]);
+    loadData(false);
+  }, [loadData]);
 
   useEffect(() => {
     const unsubscribe = startAutoSyncListener(() => {
-      getOfflineQueue().then(setOfflineQueue);
-      loadEncounters();
+      getOfflineQueue().then((q) =>
+        setOfflineQueue(q.filter((item) => item.status !== "SYNCED"))
+      );
+      refreshRecords();
     });
     return () => unsubscribe();
-  }, [loadEncounters]);
+  }, [refreshRecords]);
+
+  const handleManualSyncQueue = async () => {
+    setIsSyncingQueue(true);
+    try {
+      await syncAllPendingItems();
+      const q = await getOfflineQueue();
+      setOfflineQueue(q.filter((item) => item.status !== "SYNCED"));
+      await refreshRecords();
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  };
 
   const handleAddAllergy = (allergy: Allergy) => {
     setAllergies((prev) => [
@@ -120,12 +140,14 @@ export default function RecordsScreen() {
             (e) =>
               e.doctor.toLowerCase().includes(search.toLowerCase()) ||
               e.specialty.toLowerCase().includes(search.toLowerCase()) ||
-              e.facility.toLowerCase().includes(search.toLowerCase())
+              e.facility.toLowerCase().includes(search.toLowerCase()) ||
+              e.summary.toLowerCase().includes(search.toLowerCase())
           ),
         }))
         .filter(({ encounters: groupEncounters }) => groupEncounters.length > 0)
     : groupedRecords;
 
+  const isLiveSync = !recordsError;
   const topPadding = Math.max(insets.top, 16);
 
   return (
@@ -141,7 +163,7 @@ export default function RecordsScreen() {
         refreshControl={
           <RefreshControl
             refreshing={isRefreshing}
-            onRefresh={() => loadEncounters(true)}
+            onRefresh={() => loadData(true)}
             tintColor={colors.tabBarActive}
             colors={[colors.tabBarActive]}
           />
@@ -150,41 +172,80 @@ export default function RecordsScreen() {
         {/* ── Page Header ──────────────────────────────────────────────── */}
         <View style={styles.headerRow}>
           <View>
-            <Text
-              style={[
-                styles.titleText,
-                { color: colors.textPrimary },
-              ]}
-            >
+            <Text style={[styles.titleText, { color: colors.textPrimary }]}>
               Records
             </Text>
             <Text
-              style={[
-                styles.subtitleText,
-                { color: colors.textSecondary },
-              ]}
+              style={[styles.subtitleText, { color: colors.textSecondary }]}
             >
-              Clinical history and health profile
+              PostgreSQL EMR & HL7 FHIR R4 history
             </Text>
           </View>
 
-          {isLiveSync && (
+          <TouchableOpacity
+            onPress={() => loadData(true)}
+            activeOpacity={0.75}
+            style={[
+              styles.syncBadge,
+              {
+                backgroundColor: isLiveSync
+                  ? isDark
+                    ? "rgba(16, 185, 129, 0.15)"
+                    : "#ECFDF5"
+                  : isDark
+                  ? "rgba(239, 68, 68, 0.15)"
+                  : "#FEF2F2",
+                borderColor: isLiveSync
+                  ? isDark
+                    ? "#059669"
+                    : "#A7F3D0"
+                  : isDark
+                  ? "#DC2626"
+                  : "#FECACA",
+              },
+            ]}
+          >
             <View
               style={[
-                styles.syncBadge,
-                {
-                  backgroundColor: isDark
-                    ? "rgba(16, 185, 129, 0.15)"
-                    : "#ECFDF5",
-                  borderColor: isDark ? "#059669" : "#A7F3D0",
-                },
+                styles.syncDot,
+                { backgroundColor: isLiveSync ? "#10B981" : "#EF4444" },
+              ]}
+            />
+            <Text
+              style={[
+                styles.syncBadgeText,
+                { color: isLiveSync ? "#10B981" : "#EF4444" },
               ]}
             >
-              <View style={styles.syncDot} />
-              <Text style={styles.syncBadgeText}>Live</Text>
-            </View>
-          )}
+              {isLiveSync ? "Live DB" : "Offline"}
+            </Text>
+          </TouchableOpacity>
         </View>
+
+        {/* ── Confirmation Toast ───────────────────────────────────────── */}
+        {showSavedToast && (
+          <View
+            style={[
+              styles.toastBanner,
+              {
+                backgroundColor: isDark
+                  ? "rgba(16, 185, 129, 0.16)"
+                  : "#ECFDF5",
+                borderColor: isDark ? "#059669" : "#A7F3D0",
+              },
+            ]}
+          >
+            <CheckCircle2 size={18} color="#10B981" />
+            <Text
+              style={[
+                styles.toastText,
+                { color: isDark ? "#6EE7B7" : "#065F46" },
+              ]}
+            >
+              Verified record saved to PostgreSQL EMR, FHIR R4 & S3 Vault.
+            </Text>
+          </View>
+        )}
 
         {/* ── Segment Toggle ───────────────────────────────────────────── */}
         <View
@@ -274,16 +335,13 @@ export default function RecordsScreen() {
               <TextInput
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Search doctor, hospital, condition..."
+                placeholder="Search doctor, hospital, diagnosis..."
                 placeholderTextColor={colors.textMuted}
-                style={[
-                  styles.searchInput,
-                  { color: colors.textPrimary },
-                ]}
+                style={[styles.searchInput, { color: colors.textPrimary }]}
               />
             </View>
 
-            {/* Offline Sync Banner if items in queue */}
+            {/* Offline Sync Banner */}
             {offlineQueue.length > 0 && (
               <View
                 style={[
@@ -300,22 +358,116 @@ export default function RecordsScreen() {
                 <Text
                   style={[
                     styles.offlineText,
-                    { color: isDark ? "#FCD34D" : "#B45309" },
+                    { color: isDark ? "#FCD34D" : "#B45309", flex: 1 },
                   ]}
                 >
-                  {offlineQueue.length} document(s) queued for offline sync
+                  Not Digitized • Saved Offline ({offlineQueue.length} pending)
+                </Text>
+                <TouchableOpacity
+                  onPress={handleManualSyncQueue}
+                  disabled={isSyncingQueue}
+                  style={styles.syncNowBtn}
+                >
+                  {isSyncingQueue ? (
+                    <ActivityIndicator size="small" color="#B45309" />
+                  ) : (
+                    <>
+                      <RefreshCw size={12} color="#B45309" />
+                      <Text style={styles.syncNowText}>Sync</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Backend Error State */}
+            {recordsError && (
+              <View
+                style={[
+                  styles.errorCard,
+                  {
+                    backgroundColor: isDark
+                      ? "rgba(239, 68, 68, 0.12)"
+                      : "#FEF2F2",
+                    borderColor: isDark ? "#DC2626" : "#FECACA",
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.errorText,
+                    { color: isDark ? "#FCA5A5" : "#B91C1C" },
+                  ]}
+                >
+                  {recordsError}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => loadData(true)}
+                  style={styles.retryBtn}
+                >
+                  <Text style={styles.retryBtnText}>Retry Connection</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Loading Indicator */}
+            {isRecordsLoading && encounters.length === 0 && !recordsError && (
+              <View style={styles.emptyState}>
+                <ActivityIndicator size="large" color={colors.tabBarActive} />
+                <Text
+                  style={[styles.emptySub, { color: colors.textSecondary }]}
+                >
+                  Loading clinical encounters from PostgreSQL...
                 </Text>
               </View>
             )}
+
+            {/* Empty State */}
+            {!isRecordsLoading &&
+              filteredGroups.length === 0 &&
+              !recordsError && (
+                <View
+                  style={[
+                    styles.emptyState,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      borderWidth: 1,
+                      borderRadius: 20,
+                    },
+                  ]}
+                >
+                  <FilePlus2 size={36} color={colors.tabBarActive} />
+                  <Text
+                    style={[styles.emptyTitle, { color: colors.textPrimary }]}
+                  >
+                    {search.trim()
+                      ? "No matching records"
+                      : "No digitized clinical records yet"}
+                  </Text>
+                  <Text
+                    style={[styles.emptySub, { color: colors.textSecondary }]}
+                  >
+                    {search.trim()
+                      ? "Try searching a different doctor, clinic, or medication."
+                      : "Tap + below to scan a bilingual prescription or upload a PDF lab report."}
+                  </Text>
+                  {!search.trim() && (
+                    <TouchableOpacity
+                      onPress={() => router.push("/intake/scan-document")}
+                      style={styles.scanCtaBtn}
+                    >
+                      <Text style={styles.scanCtaText}>Scan First Document</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
 
             {/* Encounters List Grouped by Month */}
             {filteredGroups.map(({ month, encounters: groupList }) => (
               <View key={month} style={styles.monthSection}>
                 <Text
-                  style={[
-                    styles.monthTitle,
-                    { color: colors.textSecondary },
-                  ]}
+                  style={[styles.monthTitle, { color: colors.textSecondary }]}
                 >
                   {month}
                 </Text>
@@ -360,10 +512,7 @@ export default function RecordsScreen() {
 
                       <View style={styles.cardSpecialtyCol}>
                         <Text
-                          style={[
-                            styles.dateText,
-                            { color: colors.textMuted },
-                          ]}
+                          style={[styles.dateText, { color: colors.textMuted }]}
                         >
                           {encounter.date}
                         </Text>
@@ -409,9 +558,7 @@ export default function RecordsScreen() {
                             style={[
                               styles.tagText,
                               {
-                                color: isDark
-                                  ? "#7DD3FC"
-                                  : "#0369A1",
+                                color: isDark ? "#7DD3FC" : "#0369A1",
                               },
                             ]}
                           >
@@ -452,7 +599,6 @@ export default function RecordsScreen() {
         ) : (
           /* ── Tab 2: Health Profile ─────────────────────────────────── */
           <View style={styles.profileTabWrapper}>
-            {/* Patient Header Card */}
             <View
               style={[
                 styles.profileHeaderCard,
@@ -466,9 +612,7 @@ export default function RecordsScreen() {
                 <View
                   style={[
                     styles.avatarCircle,
-                    {
-                      backgroundColor: isDark ? "#1E293B" : "#E0F2FE",
-                    },
+                    { backgroundColor: isDark ? "#1E293B" : "#E0F2FE" },
                   ]}
                 >
                   <Text
@@ -502,7 +646,6 @@ export default function RecordsScreen() {
               </View>
             </View>
 
-            {/* Demographics Grid */}
             <View style={styles.vitalsRow}>
               <View
                 style={[
@@ -523,10 +666,7 @@ export default function RecordsScreen() {
                   Blood Group
                 </Text>
                 <Text
-                  style={[
-                    styles.vitalsValue,
-                    { color: colors.textPrimary },
-                  ]}
+                  style={[styles.vitalsValue, { color: colors.textPrimary }]}
                 >
                   {patient.bloodGroup}
                 </Text>
@@ -551,23 +691,16 @@ export default function RecordsScreen() {
                   Weight
                 </Text>
                 <Text
-                  style={[
-                    styles.vitalsValue,
-                    { color: colors.textPrimary },
-                  ]}
+                  style={[styles.vitalsValue, { color: colors.textPrimary }]}
                 >
                   74.5 kg
                 </Text>
               </View>
             </View>
 
-            {/* Allergies & Sensitivities */}
             <View style={styles.sectionHeaderRow}>
               <Text
-                style={[
-                  styles.sectionTitle,
-                  { color: colors.textPrimary },
-                ]}
+                style={[styles.sectionTitle, { color: colors.textPrimary }]}
               >
                 Documented Allergies
               </Text>
@@ -661,7 +794,6 @@ export default function RecordsScreen() {
               ))}
             </View>
 
-            {/* Active Regimen / Medications */}
             <Text
               style={[
                 styles.sectionTitle,
@@ -687,18 +819,12 @@ export default function RecordsScreen() {
                   </View>
                   <View style={styles.medMeta}>
                     <Text
-                      style={[
-                        styles.medName,
-                        { color: colors.textPrimary },
-                      ]}
+                      style={[styles.medName, { color: colors.textPrimary }]}
                     >
                       {med.name} {med.dosage}
                     </Text>
                     <Text
-                      style={[
-                        styles.medFreq,
-                        { color: colors.textSecondary },
-                      ]}
+                      style={[styles.medFreq, { color: colors.textSecondary }]}
                     >
                       {med.frequency} • {med.timeOfDay}
                     </Text>
@@ -711,38 +837,23 @@ export default function RecordsScreen() {
         )}
       </ScrollView>
 
-      {/* ── Unmountable Allergy Modal ───────────────────────────────── */}
       <AllergyModal ref={allergyModalRef} onSave={handleAddAllergy} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  rootContainer: {
-    flex: 1,
-  },
-  scrollContainer: {
-    flex: 1,
-  },
-  contentContainer: {
-    paddingHorizontal: 18,
-  },
+  rootContainer: { flex: 1 },
+  scrollContainer: { flex: 1 },
+  contentContainer: { paddingHorizontal: 18 },
   headerRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 16,
+    marginBottom: 14,
   },
-  titleText: {
-    fontSize: 28,
-    fontWeight: "700",
-    letterSpacing: -0.5,
-  },
-  subtitleText: {
-    fontSize: 13,
-    fontWeight: "500",
-    marginTop: 2,
-  },
+  titleText: { fontSize: 28, fontWeight: "700", letterSpacing: -0.5 },
+  subtitleText: { fontSize: 13, fontWeight: "500", marginTop: 2 },
   syncBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -752,17 +863,18 @@ const styles = StyleSheet.create({
     borderRadius: 9999,
     borderWidth: 1,
   },
-  syncDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "#10B981",
+  syncDot: { width: 6, height: 6, borderRadius: 3 },
+  syncBadgeText: { fontSize: 11, fontWeight: "700" },
+  toastBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    marginBottom: 14,
   },
-  syncBadgeText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#10B981",
-  },
+  toastText: { fontSize: 12, fontWeight: "600", flex: 1 },
   segmentContainer: {
     flexDirection: "row",
     borderRadius: 14,
@@ -786,9 +898,7 @@ const styles = StyleSheet.create({
     shadowRadius: 2,
     elevation: 2,
   },
-  segmentText: {
-    fontSize: 13,
-  },
+  segmentText: { fontSize: 13 },
   searchBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -799,10 +909,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     marginBottom: 16,
   },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-  },
+  searchInput: { flex: 1, fontSize: 14 },
   offlineBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -812,14 +919,51 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 16,
   },
-  offlineText: {
-    fontSize: 12,
-    fontWeight: "600",
+  offlineText: { fontSize: 12, fontWeight: "600" },
+  syncNowBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "#FDE68A",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
   },
-  monthSection: {
-    marginBottom: 20,
-    gap: 10,
+  syncNowText: { fontSize: 11, fontWeight: "700", color: "#92400E" },
+  errorCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 16,
+    gap: 8,
   },
+  errorText: { fontSize: 12, fontWeight: "600" },
+  retryBtn: {
+    alignSelf: "flex-start",
+    backgroundColor: "#EF4444",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  retryBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  emptyState: {
+    padding: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    marginTop: 10,
+  },
+  emptyTitle: { fontSize: 16, fontWeight: "700", marginTop: 4 },
+  emptySub: { fontSize: 13, textAlign: "center", lineHeight: 19 },
+  scanCtaBtn: {
+    marginTop: 8,
+    backgroundColor: "#0284C7",
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  scanCtaText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  monthSection: { marginBottom: 20, gap: 10 },
   monthTitle: {
     fontSize: 12,
     fontWeight: "700",
@@ -842,54 +986,27 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     justifyContent: "space-between",
   },
-  cardDoctorMeta: {
-    flex: 1,
-    marginRight: 10,
-  },
-  doctorName: {
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  facilityName: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  cardSpecialtyCol: {
-    alignItems: "flex-end",
-    gap: 4,
-  },
-  dateText: {
-    fontSize: 11,
-  },
+  cardDoctorMeta: { flex: 1, marginRight: 10 },
+  doctorName: { fontSize: 16, fontWeight: "700" },
+  facilityName: { fontSize: 12, marginTop: 2 },
+  cardSpecialtyCol: { alignItems: "flex-end", gap: 4 },
+  dateText: { fontSize: 11 },
   specialtyBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 9999,
     borderWidth: 1,
   },
-  specialtyText: {
-    fontSize: 10,
-    fontWeight: "700",
-  },
-  tagRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
+  specialtyText: { fontSize: 10, fontWeight: "700" },
+  tagRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   tagBadge: {
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
     borderWidth: 1,
   },
-  tagText: {
-    fontSize: 11,
-    fontWeight: "600",
-  },
-  summaryText: {
-    fontSize: 13,
-    lineHeight: 19,
-  },
+  tagText: { fontSize: 11, fontWeight: "600" },
+  summaryText: { fontSize: 13, lineHeight: 19 },
   viewRecordRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -897,23 +1014,10 @@ const styles = StyleSheet.create({
     gap: 2,
     marginTop: 4,
   },
-  viewRecordText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  profileTabWrapper: {
-    gap: 14,
-  },
-  profileHeaderCard: {
-    borderRadius: 20,
-    borderWidth: 1,
-    padding: 16,
-  },
-  profileAvatarRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-  },
+  viewRecordText: { fontSize: 12, fontWeight: "700" },
+  profileTabWrapper: { gap: 14 },
+  profileHeaderCard: { borderRadius: 20, borderWidth: 1, padding: 16 },
+  profileAvatarRow: { flexDirection: "row", alignItems: "center", gap: 14 },
   avatarCircle: {
     width: 52,
     height: 52,
@@ -921,22 +1025,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarInitials: {
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  patientFullName: {
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  patientMeta: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  vitalsRow: {
-    flexDirection: "row",
-    gap: 12,
-  },
+  avatarInitials: { fontSize: 18, fontWeight: "700" },
+  patientFullName: { fontSize: 18, fontWeight: "700" },
+  patientMeta: { fontSize: 12, marginTop: 2 },
+  vitalsRow: { flexDirection: "row", gap: 12 },
   vitalsCard: {
     flex: 1,
     borderRadius: 18,
@@ -944,25 +1036,15 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 6,
   },
-  vitalsLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-    marginTop: 4,
-  },
-  vitalsValue: {
-    fontSize: 18,
-    fontWeight: "700",
-  },
+  vitalsLabel: { fontSize: 11, fontWeight: "600", marginTop: 4 },
+  vitalsValue: { fontSize: 18, fontWeight: "700" },
   sectionHeaderRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     marginTop: 10,
   },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-  },
+  sectionTitle: { fontSize: 15, fontWeight: "700" },
   addAllergyBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -972,38 +1054,18 @@ const styles = StyleSheet.create({
     borderRadius: 9999,
     borderWidth: 1,
   },
-  addAllergyText: {
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  allergiesGrid: {
-    gap: 8,
-  },
-  allergyCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 12,
-    gap: 4,
-  },
+  addAllergyText: { fontSize: 11, fontWeight: "700" },
+  allergiesGrid: { gap: 8 },
+  allergyCard: { borderRadius: 14, borderWidth: 1, padding: 12, gap: 4 },
   allergyTitleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  allergyName: {
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  allergySeverity: {
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  allergyReaction: {
-    fontSize: 11,
-  },
-  medicationsList: {
-    gap: 8,
-  },
+  allergyName: { fontSize: 13, fontWeight: "700" },
+  allergySeverity: { fontSize: 11, fontWeight: "700" },
+  allergyReaction: { fontSize: 11 },
+  medicationsList: { gap: 8 },
   medicationRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1020,15 +1082,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  medMeta: {
-    flex: 1,
-  },
-  medName: {
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  medFreq: {
-    fontSize: 11,
-    marginTop: 2,
-  },
+  medMeta: { flex: 1 },
+  medName: { fontSize: 13, fontWeight: "700" },
+  medFreq: { fontSize: 11, marginTop: 2 },
 });

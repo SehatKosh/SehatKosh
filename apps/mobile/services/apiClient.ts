@@ -1,26 +1,23 @@
-import { Platform } from "react-native";
 import type {
   MedicationRequest,
   VitalSignObservation,
-  ExtractionResponse,
   FHIRBundle,
 } from "@sehatkosh/types";
-import { MOCK_MEDICATIONS, MOCK_VITALS, fetchMockResource } from "@sehatkosh/mock-data";
 import {
-  MOCK_RECORDS,
   ClinicalEncounter,
+  LabResultItem,
   Medication,
   registerLiveEncounter,
   registerLiveEncounters,
 } from "./mockRecords";
 
-const USE_MOCK =
-  process.env.EXPO_PUBLIC_USE_MOCK_DATA === "true" ||
-  (!process.env.EXPO_PUBLIC_API_URL && process.env.EXPO_PUBLIC_USE_MOCK_DATA !== "false");
+const BASE_URL = (
+  process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000/api/v1"
+).replace(/\/+$/, "");
 
-const BASE_URL = process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 export const DEFAULT_PATIENT_ID =
-  process.env.EXPO_PUBLIC_DEFAULT_PATIENT_ID || "33333333-3333-3333-3333-333333333331";
+  process.env.EXPO_PUBLIC_DEFAULT_PATIENT_ID ||
+  "33333333-3333-3333-3333-333333333331";
 
 // ─── Custom API Error Class ───────────────────────────────────────────────────
 
@@ -38,7 +35,7 @@ export class ApiError extends Error {
   }
 }
 
-// ─── Encounter Data Payloads ──────────────────────────────────────────────────
+// ─── Encounter & Attachment Data Payloads ─────────────────────────────────────
 
 export interface CreateEncounterPayload {
   patient_id: string;
@@ -48,6 +45,11 @@ export interface CreateEncounterPayload {
   source_type?: string;
   verification_status?: string;
   encounter_class?: string;
+  status?: string;
+  soap_subjective?: string | null;
+  soap_objective?: string | null;
+  soap_assessment?: Record<string, unknown> | null;
+  soap_plan?: string | null;
   soap_notes?: Record<string, unknown> | null;
   vitals_snapshot?: Record<string, unknown> | null;
   fhir_bundle: FHIRBundle | Record<string, unknown>;
@@ -57,12 +59,34 @@ export interface CreateEncounterPayload {
 export interface EncounterResponse {
   id: string;
   patient_id: string;
-  physician_name: string;
-  facility_name: string;
+  physician_name: string | null;
+  facility_name: string | null;
   encounter_date: string;
+  encounter_class?: string;
+  source_type?: string;
+  verification_status?: string;
+  status?: string;
+  soap_subjective?: string | null;
+  soap_objective?: string | null;
+  soap_assessment?: Record<string, unknown> | string | null;
+  soap_plan?: string | null;
   soap_notes?: Record<string, string> | null;
+  vitals_snapshot?: Record<string, unknown> | null;
   fhir_bundle: FHIRBundle;
   document_s3_key?: string | null;
+  created_at: string;
+}
+
+export interface AttachmentUploadResponse {
+  id: string;
+  encounter_id: string;
+  patient_id: string;
+  modality_category: string;
+  s3_bucket: string;
+  s3_key: string;
+  mime_type: string;
+  file_size_bytes: number;
+  sha256_hash: string;
   created_at: string;
 }
 
@@ -73,136 +97,81 @@ export type ClinicalSession = {
   summary: string;
 };
 
-const MOCK_SESSIONS: ClinicalSession[] = [
-  {
-    id: "medrx-001",
-    doctor: "Dr. Tariq Khan",
-    date: "Aug 30, 2026",
-    summary: "Follow-up consultation with updated medication instructions.",
-  },
-];
-
-export const listSessions = async (): Promise<ClinicalSession[]> => MOCK_SESSIONS;
-
-// ─── Mock Extraction Fixture ──────────────────────────────────────────────────
-
-const TODAY = new Date().toISOString().split("T")[0];
-const NOW_UTC = new Date().toISOString();
-
-const MOCK_EXTRACTION_RESPONSE: ExtractionResponse = {
-  status: "success",
-  data: {
-    raw_ocr: {
-      doctor_name: "Dr. Tariq Khan",
-      clinic: "Shifa International Hospital",
-      date: TODAY,
-      raw_text: "Amoxicillin 500mg TDS x7d / Paracetamol 500mg PRN x3d",
-    },
-    fhir_bundle: {
-      resourceType: "Bundle",
-      id: "mock-mobile-bundle-001",
-      type: "collection",
-      timestamp: NOW_UTC,
-      entry: [
-        {
-          fullUrl: `urn:uuid:patient-${DEFAULT_PATIENT_ID}`,
-          resource: {
-            resourceType: "Patient",
-            id: DEFAULT_PATIENT_ID,
-            name: [{ text: "Ali Raza", use: "official" }],
-          },
-        },
-        {
-          fullUrl: "urn:uuid:medrx-mobile-001",
-          resource: {
-            resourceType: "MedicationRequest",
-            id: "medrx-mobile-001",
-            status: "active",
-            intent: "order",
-            medicationCodeableConcept: {
-              coding: [
-                {
-                  system: "http://snomed.info/sct",
-                  code: "372687004",
-                  display: "Amoxicillin",
-                },
-              ],
-              text: "Amoxicillin",
-            },
-            subject: { reference: `urn:uuid:patient-${DEFAULT_PATIENT_ID}` },
-            authoredOn: TODAY,
-            dosageInstruction: [
-              {
-                text: "500mg — Three times daily — 7 days",
-                timing: {
-                  repeat: { frequency: 3, period: 1, periodUnit: "d" },
-                },
-              },
-            ],
-          },
-        },
-        {
-          fullUrl: "urn:uuid:medrx-mobile-002",
-          resource: {
-            resourceType: "MedicationRequest",
-            id: "medrx-mobile-002",
-            status: "active",
-            intent: "order",
-            medicationCodeableConcept: {
-              coding: [
-                {
-                  system: "http://snomed.info/sct",
-                  code: "387517004",
-                  display: "Paracetamol",
-                },
-              ],
-              text: "Paracetamol",
-            },
-            subject: { reference: `urn:uuid:patient-${DEFAULT_PATIENT_ID}` },
-            authoredOn: TODAY,
-            dosageInstruction: [
-              {
-                text: "500mg — As needed — 3 days",
-              },
-            ],
-          },
-        },
-      ],
-    },
-    metadata: {
-      medications_detected: 2,
-      unmapped_codes_count: 0,
-      is_fallback: false,
-    },
-  },
-};
-
 // ─── Format & Mapping Utilities ───────────────────────────────────────────────
 
 function formatReadableDate(isoDateStr: string): string {
   try {
     const d = new Date(isoDateStr);
     if (isNaN(d.getTime())) return isoDateStr;
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const months = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
     return `${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
   } catch {
     return isoDateStr;
   }
 }
 
+function extractAssessmentText(
+  soapAssessment: EncounterResponse["soap_assessment"],
+  soapNotes: EncounterResponse["soap_notes"]
+): string {
+  if (typeof soapAssessment === "string" && soapAssessment.trim()) {
+    return soapAssessment;
+  }
+  if (soapAssessment && typeof soapAssessment === "object") {
+    const summary = soapAssessment.summary;
+    const diagnoses = soapAssessment.diagnoses;
+    const parts: string[] = [];
+    if (typeof summary === "string" && summary.trim()) {
+      parts.push(summary.trim());
+    }
+    if (Array.isArray(diagnoses) && diagnoses.length > 0) {
+      parts.push(diagnoses.map(String).join(", "));
+    }
+    if (parts.length > 0) return parts.join(" — ");
+  }
+  if (soapNotes?.assessment) {
+    return soapNotes.assessment;
+  }
+  return "Clinical assessment completed.";
+}
+
 /**
  * Maps a relational EncounterResponse from PostgreSQL into the mobile UI's ClinicalEncounter format.
  */
-export function mapEncounterToClinicalEncounter(enc: EncounterResponse): ClinicalEncounter {
+export function mapEncounterToClinicalEncounter(
+  enc: EncounterResponse
+): ClinicalEncounter {
   const medications: Medication[] = [];
+  const labObservations: LabResultItem[] = [];
+  let rawOcrText: string | undefined;
 
   if (enc.fhir_bundle?.entry && Array.isArray(enc.fhir_bundle.entry)) {
     for (const entry of enc.fhir_bundle.entry) {
       const res = entry.resource as unknown as Record<string, unknown>;
-      if (res && res.resourceType === "MedicationRequest") {
-        const medConcept = res.medicationCodeableConcept as Record<string, unknown> | undefined;
-        const medName = (medConcept?.text as string) || "Prescribed Medication";
-        const dosageList = res.dosageInstruction as Array<{ text?: string }> | undefined;
+      if (!res) continue;
+
+      if (res.resourceType === "MedicationRequest") {
+        const medConcept = res.medicationCodeableConcept as
+          | Record<string, unknown>
+          | undefined;
+        const medName =
+          (medConcept?.text as string) || "Prescribed Medication";
+        const dosageList = res.dosageInstruction as
+          | Array<{ text?: string }>
+          | undefined;
         const dosageText = dosageList?.[0]?.text ?? "";
         const parts = dosageText.split(" — ");
 
@@ -211,177 +180,155 @@ export function mapEncounterToClinicalEncounter(enc: EncounterResponse): Clinica
           form: "Prescription",
           strength: parts[0] || "Standard",
           frequency: parts[1] || "As directed",
-          duration: parts[2] || "Completed course",
+          duration: parts[2] || "As prescribed",
         });
+      } else if (res.resourceType === "Observation") {
+        const code = res.code as Record<string, unknown> | undefined;
+        const testName = (code?.text as string) || "Observation";
+        const vq = res.valueQuantity as
+          | { value?: number; unit?: string }
+          | undefined;
+        const vs = res.valueString as string | undefined;
+        const interp = res.interpretation as Array<{ text?: string }> | undefined;
+        const refRange = res.referenceRange as Array<{ text?: string }> | undefined;
+
+        labObservations.push({
+          testName,
+          value: vq?.value !== undefined ? String(vq.value) : vs || "",
+          unit: vq?.unit ?? null,
+          referenceRange: refRange?.[0]?.text ?? null,
+          flag: interp?.[0]?.text ?? "UNKNOWN",
+        });
+      } else if (res.resourceType === "Composition") {
+        const sections = res.section as
+          | Array<{ text?: { div?: string } }>
+          | undefined;
+        const div = sections?.[0]?.text?.div;
+        if (typeof div === "string" && div.trim()) {
+          rawOcrText = div;
+        }
       }
     }
   }
 
   const soap = enc.soap_notes || {};
-  const summary =
-    soap.assessment ||
-    soap.plan ||
-    (medications.length > 0
-      ? `Prescription with ${medications.length} verified medication${medications.length > 1 ? "s" : ""}: ${medications.map((m) => m.name).join(", ")}`
-      : "Verified clinical encounter record.");
+  const subjective =
+    enc.soap_subjective || soap.subjective || "Patient consultation records.";
+  const objective =
+    enc.soap_objective ||
+    soap.objective ||
+    "Vitals and examination findings recorded.";
+  const assessment = extractAssessmentText(enc.soap_assessment, soap);
+  const plan =
+    enc.soap_plan || soap.plan || "Medications and care instructions issued.";
 
-  const tags: { label: string; color: "sky" | "emerald" | "amber" | "violet" }[] = [];
+  const summary =
+    assessment !== "Clinical assessment completed."
+      ? assessment
+      : plan !== "Medications and care instructions issued."
+      ? plan
+      : medications.length > 0
+      ? `Prescription with ${medications.length} verified medication${
+          medications.length > 1 ? "s" : ""
+        }: ${medications.map((m) => m.name).join(", ")}`
+      : "Verified clinical encounter record.";
+
+  const tags: {
+    label: string;
+    color: "sky" | "emerald" | "amber" | "violet";
+  }[] = [];
   if (medications.length > 0) {
     tags.push({
-      label: `Prescription: ${medications.length} drug${medications.length > 1 ? "s" : ""}`,
+      label: `Prescription: ${medications.length} drug${
+        medications.length > 1 ? "s" : ""
+      }`,
       color: "sky",
     });
   }
-  tags.push({ label: "PostgreSQL Sync", color: "emerald" });
+  if (labObservations.length > 0) {
+    tags.push({
+      label: `${labObservations.length} observation${
+        labObservations.length > 1 ? "s" : ""
+      }`,
+      color: "amber",
+    });
+  }
+  tags.push({
+    label:
+      enc.source_type === "PATIENT_MOBILE_OCR"
+        ? "Scribe OCR Verified"
+        : "PostgreSQL Sync",
+    color: "emerald",
+  });
   if (enc.document_s3_key) {
     tags.push({ label: "Document attached", color: "violet" });
   }
 
   return {
     id: enc.id,
-    doctor: enc.physician_name,
-    specialty: "General Practice",
-    facility: enc.facility_name,
+    doctor: enc.physician_name || "Self-Logged / Attending Physician",
+    specialty:
+      enc.source_type === "PATIENT_MOBILE_OCR"
+        ? "OCR Digitized"
+        : "General Practice",
+    facility: enc.facility_name || "SehatKosh Mobile Intake",
     date: formatReadableDate(enc.encounter_date),
     dateISO: enc.encounter_date,
-    encounterType: "Clinical Consultation",
+    encounterType:
+      enc.encounter_class === "HOME_SCAN"
+        ? "Digitized Medical Document"
+        : "Clinical Consultation",
+    sourceType: enc.source_type,
+    verificationStatus: enc.verification_status,
     tags,
     summary,
     soap: {
-      subjective: soap.subjective || "Patient consultation records.",
-      objective: soap.objective || "Vitals and examination findings recorded.",
-      assessment: soap.assessment || "Clinical assessment completed.",
-      plan: soap.plan || "Medications and care instructions issued.",
+      subjective,
+      objective,
+      assessment,
+      plan,
     },
     medications,
+    labObservations,
+    rawOcrText,
     attachedDocument: Boolean(enc.document_s3_key),
+    documentS3Key: enc.document_s3_key,
+    fhirBundle: enc.fhir_bundle as unknown as Record<string, unknown>,
   };
 }
 
 // ─── API Functions ────────────────────────────────────────────────────────────
 
 export const getMedications = async (): Promise<MedicationRequest[]> => {
-  if (USE_MOCK) {
-    return fetchMockResource(MOCK_MEDICATIONS);
-  }
   const response = await fetch(`${BASE_URL}/prescriptions`);
-  if (!response.ok) throw new Error("Failed to fetch prescriptions");
+  if (!response.ok) {
+    throw new ApiError(
+      `Failed to fetch prescriptions (HTTP ${response.status})`,
+      response.status
+    );
+  }
   return response.json();
 };
 
 export const getVitals = async (): Promise<VitalSignObservation[]> => {
-  if (USE_MOCK) {
-    return fetchMockResource(MOCK_VITALS);
-  }
   const response = await fetch(`${BASE_URL}/vitals`);
-  if (!response.ok) throw new Error("Failed to fetch vitals");
-  return response.json();
-};
-
-/**
- * Upload a captured prescription image URI to POST /api/v1/prescriptions/extract.
- * Packages native FormData and handles timeouts, rate limits, and security errors.
- */
-export const extractPrescription = async (imageUri: string): Promise<ExtractionResponse> => {
-  if (USE_MOCK) {
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    return MOCK_EXTRACTION_RESPONSE;
-  }
-
-  const formData = new FormData();
-  const filename = imageUri.split("/").pop() || "prescription.jpg";
-  const match = /\.(\w+)$/.exec(filename);
-  const ext = match ? match[1].toLowerCase() : "jpg";
-  const mimeType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
-
-  formData.append("file", {
-    uri: Platform.OS === "ios" ? imageUri.replace("file://", "") : imageUri,
-    name: filename,
-    type: mimeType,
-  } as unknown as Blob);
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
-
-  try {
-    const response = await fetch(`${BASE_URL}/prescriptions/extract`, {
-      method: "POST",
-      body: formData,
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      let errorDetail = `Extraction failed with HTTP ${response.status}`;
-      let errorCode: string | undefined;
-
-      try {
-        const errJson = await response.json();
-        errorDetail = errJson.detail || errorDetail;
-        errorCode = errJson.code;
-      } catch {
-        const text = await response.text().catch(() => "");
-        if (text) errorDetail = text;
-      }
-
-      if (response.status === 413) {
-        errorDetail = "Payload Too Large: The document image exceeds the 10MB limit. Please retake the photo with standard resolution.";
-      } else if (response.status === 400 && errorDetail.toLowerCase().includes("image file format")) {
-        errorDetail = "Invalid Format: The uploaded file signature was rejected. Please ensure you are photographing a clear document.";
-      } else if (response.status === 429) {
-        errorDetail = "Rate Limit Exceeded: Too many requests. Please wait a moment before trying again.";
-      }
-
-      throw new ApiError(errorDetail, response.status, errorDetail, errorCode);
-    }
-
-    const data: ExtractionResponse = await response.json();
-    return data;
-  } catch (err: unknown) {
-    clearTimeout(timeoutId);
-    if (err instanceof ApiError) {
-      throw err;
-    }
-    if ((err as Error)?.name === "AbortError") {
-      throw new ApiError("Network Timeout: Document processing timed out after 30 seconds.", 408);
-    }
-    // Transparently fall back to mock data if offline and mock is enabled
-    if (USE_MOCK) {
-      console.warn("[apiClient] Network unreachable, falling back to mock extraction response");
-      return MOCK_EXTRACTION_RESPONSE;
-    }
+  if (!response.ok) {
     throw new ApiError(
-      (err as Error)?.message || "Network Error: Could not connect to SehatKosh server.",
-      0
+      `Failed to fetch vitals (HTTP ${response.status})`,
+      response.status
     );
   }
+  return response.json();
 };
 
 /**
  * Persists a finalized clinical encounter and its FHIR bundle to POST /api/v1/encounters.
  */
-export const saveEncounter = async (payload: CreateEncounterPayload): Promise<EncounterResponse> => {
-  if (USE_MOCK) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    const mockSaved: EncounterResponse = {
-      id: `enc-mock-${Date.now()}`,
-      patient_id: payload.patient_id,
-      physician_name: payload.physician_name,
-      facility_name: payload.facility_name,
-      encounter_date: payload.encounter_date,
-      soap_notes: payload.soap_notes as Record<string, string>,
-      fhir_bundle: payload.fhir_bundle as FHIRBundle,
-      document_s3_key: payload.document_s3_key,
-      created_at: new Date().toISOString(),
-    };
-    const clinical = mapEncounterToClinicalEncounter(mockSaved);
-    registerLiveEncounter(clinical);
-    return mockSaved;
-  }
-
+export const saveEncounter = async (
+  payload: CreateEncounterPayload
+): Promise<EncounterResponse> => {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), 20_000);
 
   try {
     const response = await fetch(`${BASE_URL}/encounters`, {
@@ -399,7 +346,10 @@ export const saveEncounter = async (payload: CreateEncounterPayload): Promise<En
       let errorDetail = `Failed to save encounter (HTTP ${response.status})`;
       try {
         const errJson = await response.json();
-        errorDetail = errJson.detail || errorDetail;
+        errorDetail =
+          typeof errJson.detail === "string"
+            ? errJson.detail
+            : JSON.stringify(errJson.detail || errorDetail);
       } catch {
         const text = await response.text().catch(() => "");
         if (text) errorDetail = text;
@@ -415,10 +365,74 @@ export const saveEncounter = async (payload: CreateEncounterPayload): Promise<En
     clearTimeout(timeoutId);
     if (err instanceof ApiError) throw err;
     if ((err as Error)?.name === "AbortError") {
-      throw new ApiError("Network Timeout: Save encounter request timed out.", 408);
+      throw new ApiError(
+        "Network Timeout: Save encounter request timed out.",
+        408
+      );
     }
     throw new ApiError(
-      (err as Error)?.message || "Failed to persist clinical encounter to database.",
+      (err as Error)?.message ||
+        "Failed to persist clinical encounter to database.",
+      0
+    );
+  }
+};
+
+/**
+ * Uploads the original prescription photo or PDF document to POST /api/v1/attachments/upload.
+ */
+export const uploadAttachment = async (params: {
+  encounterId: string;
+  fileUri: string;
+  mimeType: string;
+  fileName: string;
+  modalityCategory: "PRESCRIPTION_IMAGE" | "LAB_REPORT_PDF";
+}): Promise<AttachmentUploadResponse> => {
+  const formData = new FormData();
+  formData.append("encounter_id", params.encounterId);
+  formData.append("modality_category", params.modalityCategory);
+  formData.append("file", {
+    uri: params.fileUri,
+    name: params.fileName,
+    type: params.mimeType,
+  } as unknown as Blob);
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30_000);
+
+  try {
+    const response = await fetch(`${BASE_URL}/attachments/upload`, {
+      method: "POST",
+      body: formData,
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      let errorDetail = `Attachment upload failed (HTTP ${response.status})`;
+      try {
+        const errJson = await response.json();
+        errorDetail = errJson.detail || errorDetail;
+      } catch {
+        const text = await response.text().catch(() => "");
+        if (text) errorDetail = text;
+      }
+      throw new ApiError(errorDetail, response.status, errorDetail);
+    }
+
+    return (await response.json()) as AttachmentUploadResponse;
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    if (err instanceof ApiError) throw err;
+    if ((err as Error)?.name === "AbortError") {
+      throw new ApiError(
+        "Network Timeout: Attachment upload timed out.",
+        408
+      );
+    }
+    throw new ApiError(
+      (err as Error)?.message || "Failed to upload attachment to S3 vault.",
       0
     );
   }
@@ -431,18 +445,13 @@ export const saveEncounter = async (payload: CreateEncounterPayload): Promise<En
 export const getPatientEncounters = async (
   patientId: string = DEFAULT_PATIENT_ID
 ): Promise<ClinicalEncounter[]> => {
-  if (USE_MOCK) {
-    return MOCK_RECORDS;
-  }
-
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), 15_000);
 
   try {
     const response = await fetch(`${BASE_URL}/encounters/patient/${patientId}`, {
       headers: {
         "X-Patient-Id": patientId,
-        "X-Physician-Id": "11111111-1111-1111-1111-111111111111", // Seeded physician with active consent
       },
       signal: controller.signal,
     });
@@ -469,9 +478,65 @@ export const getPatientEncounters = async (
     clearTimeout(timeoutId);
     if (err instanceof ApiError) throw err;
     if ((err as Error)?.name === "AbortError") {
-      throw new ApiError("Network Timeout: Patient encounter request timed out.", 408);
+      throw new ApiError(
+        "Network Timeout: Patient encounter request timed out.",
+        408
+      );
     }
-    console.warn("[apiClient] getPatientEncounters failed, falling back to mock records:", err);
-    return MOCK_RECORDS;
+    throw new ApiError(
+      (err as Error)?.message ||
+        "Could not connect to SehatKosh backend API.",
+      0
+    );
   }
+};
+
+/**
+ * Fetches a single encounter by ID from GET /api/v1/encounters/{id}.
+ */
+export const getEncounterDetails = async (
+  encounterId: string,
+  patientId: string = DEFAULT_PATIENT_ID
+): Promise<ClinicalEncounter> => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15_000);
+
+  try {
+    const response = await fetch(`${BASE_URL}/encounters/${encounterId}`, {
+      headers: {
+        "X-Patient-Id": patientId,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      throw new ApiError(
+        `Failed to load encounter (HTTP ${response.status})`,
+        response.status
+      );
+    }
+
+    const data: EncounterResponse = await response.json();
+    const mapped = mapEncounterToClinicalEncounter(data);
+    registerLiveEncounter(mapped);
+    return mapped;
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(
+      (err as Error)?.message || "Failed to load encounter details.",
+      0
+    );
+  }
+};
+
+export const listSessions = async (): Promise<ClinicalSession[]> => {
+  const encounters = await getPatientEncounters(DEFAULT_PATIENT_ID);
+  return encounters.map((enc) => ({
+    id: enc.id,
+    doctor: enc.doctor,
+    date: enc.date,
+    summary: enc.summary,
+  }));
 };

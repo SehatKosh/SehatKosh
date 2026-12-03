@@ -1,32 +1,22 @@
 import React, { useState } from "react";
 import {
-  ActivityIndicator,
   Modal,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   TouchableWithoutFeedback,
   View,
 } from "react-native";
 import {
-  AlertCircle,
-  Check,
   ChevronDown,
   MessageSquarePlus,
-  RefreshCw,
   Server,
   Trash2,
   X,
 } from "lucide-react-native";
 import { useTheme } from "../../context/ThemeContext";
-import {
-  AviHealthResponse,
-  checkAviHealth,
-  getAviBaseUrl,
-  resetAviBaseUrl,
-  setAviBaseUrl,
-} from "../../services/aviClient";
+import { AviHealthResponse } from "../../services/aviClient";
+import { ServerConfigModal } from "./ServerConfigModal";
 
 interface AviHeaderControlsProps {
   health: AviHealthResponse;
@@ -49,59 +39,9 @@ export function AviHeaderControls({
   const [menuOpen, setMenuOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
 
-  // Server IP config state
-  const [inputUrl, setInputUrl] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<AviHealthResponse | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const openServerConfig = async () => {
+  const openServerConfig = () => {
     setMenuOpen(false);
-    const current = await getAviBaseUrl();
-    setInputUrl(current);
-    setTestResult(null);
     setConfigOpen(true);
-  };
-
-  const handleTestConnection = async () => {
-    if (!inputUrl.trim()) return;
-    setTesting(true);
-    setTestResult(null);
-    try {
-      const res = await checkAviHealth(inputUrl.trim());
-      setTestResult(res);
-    } catch (err: any) {
-      setTestResult({
-        status: "unreachable",
-        message: err.message || "Failed to reach server.",
-      });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const handleSaveUrl = async () => {
-    if (!inputUrl.trim()) return;
-    setSaving(true);
-    try {
-      await setAviBaseUrl(inputUrl);
-      setConfigOpen(false);
-      onRefreshHealth();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleResetDefault = async () => {
-    setSaving(true);
-    try {
-      const def = await resetAviBaseUrl();
-      setInputUrl(def);
-      setConfigOpen(false);
-      onRefreshHealth();
-    } finally {
-      setSaving(false);
-    }
   };
 
   const getStatusColor = () => {
@@ -268,7 +208,7 @@ export function AviHeaderControls({
                             { color: colors.textPrimary },
                           ]}
                         >
-                          Avi Server IP Config
+                          Avi & Scribe Server Config
                         </Text>
                         <Text
                           style={[
@@ -321,194 +261,12 @@ export function AviHeaderControls({
         </Modal>
       )}
 
-      {/* ── Unmountable Server IP Config Modal ──────────────────────────────── */}
-      {configOpen && (
-        <Modal
-          visible={configOpen}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setConfigOpen(false)}
-        >
-          <TouchableWithoutFeedback onPress={() => setConfigOpen(false)}>
-            <View style={styles.backdrop}>
-              <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
-                <View
-                  style={[
-                    styles.configModalCard,
-                    {
-                      backgroundColor: colors.surfaceElevated,
-                      borderColor: colors.borderStrong,
-                    },
-                  ]}
-                >
-                  <View style={styles.menuHeaderRow}>
-                    <View style={styles.configHeaderTitleRow}>
-                      <Server size={18} color="#3B82F6" />
-                      <Text
-                        style={[
-                          styles.menuTitle,
-                          { color: colors.textPrimary },
-                        ]}
-                      >
-                        Avi GPU Server IP
-                      </Text>
-                    </View>
-                    <TouchableOpacity
-                      onPress={() => setConfigOpen(false)}
-                      activeOpacity={0.7}
-                      style={[
-                        styles.closeBtn,
-                        { backgroundColor: isDark ? "#1E293B" : "#F1F5F9" },
-                      ]}
-                    >
-                      <X size={16} color={colors.textSecondary} />
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Readout */}
-                  <View
-                    style={[
-                      styles.healthReadoutBadge,
-                      {
-                        backgroundColor: isDark ? "#0D1117" : "#F1F5F9",
-                        borderColor: colors.border,
-                      },
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.statusDot,
-                        { backgroundColor: getStatusColor() },
-                      ]}
-                    />
-                    <Text
-                      style={[
-                        styles.healthReadoutText,
-                        { color: colors.textPrimary },
-                      ]}
-                    >
-                      {health.status === "ready"
-                        ? "Connected • MedGemma 1.5 4B (RTX 4000 Ada)"
-                        : health.message}
-                    </Text>
-                  </View>
-
-                  {/* Input */}
-                  <View style={styles.inputGroup}>
-                    <Text
-                      style={[
-                        styles.inputLabel,
-                        { color: colors.textSecondary },
-                      ]}
-                    >
-                      Server Endpoint URL
-                    </Text>
-                    <TextInput
-                      value={inputUrl}
-                      onChangeText={setInputUrl}
-                      placeholder="http://172.17.170.87:10000"
-                      placeholderTextColor={colors.textMuted}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      style={[
-                        styles.endpointInput,
-                        {
-                          backgroundColor: isDark ? "#0A0D14" : "#FFFFFF",
-                          borderColor: colors.border,
-                          color: colors.textPrimary,
-                        },
-                      ]}
-                    />
-                  </View>
-
-                  {/* Test Result */}
-                  {testResult && (
-                    <View
-                      style={[
-                        styles.testBanner,
-                        testResult.status === "ready"
-                          ? styles.testSuccess
-                          : styles.testFail,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.testBannerText,
-                          {
-                            color:
-                              testResult.status === "ready"
-                                ? "#10B981"
-                                : "#EF4444",
-                          },
-                        ]}
-                      >
-                        {testResult.status === "ready"
-                          ? `Ready • ${testResult.latencyMs}ms latency`
-                          : testResult.message}
-                      </Text>
-                    </View>
-                  )}
-
-                  {/* Actions */}
-                  <View style={styles.modalActionRow}>
-                    <TouchableOpacity
-                      onPress={handleTestConnection}
-                      disabled={testing}
-                      activeOpacity={0.7}
-                      style={[
-                        styles.secondaryBtn,
-                        { borderColor: colors.border },
-                      ]}
-                    >
-                      {testing ? (
-                        <ActivityIndicator size="small" color="#3B82F6" />
-                      ) : (
-                        <>
-                          <RefreshCw size={13} color={colors.textPrimary} />
-                          <Text
-                            style={[
-                              styles.secondaryBtnText,
-                              { color: colors.textPrimary },
-                            ]}
-                          >
-                            Test
-                          </Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={handleSaveUrl}
-                      disabled={saving}
-                      activeOpacity={0.7}
-                      style={styles.primaryBtn}
-                    >
-                      <Check size={14} color="#FFFFFF" />
-                      <Text style={styles.primaryBtnText}>Save</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Reset Default */}
-                  <TouchableOpacity
-                    onPress={handleResetDefault}
-                    activeOpacity={0.7}
-                    style={styles.resetDefaultLink}
-                  >
-                    <Text
-                      style={[
-                        styles.resetDefaultText,
-                        { color: colors.textSecondary },
-                      ]}
-                    >
-                      Reset to Default Lab Endpoint
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </TouchableWithoutFeedback>
-            </View>
-          </TouchableWithoutFeedback>
-        </Modal>
-      )}
+      {/* ── Unmountable Server IP Config Modal (Avi + Scribe OCR + API Key) ── */}
+      <ServerConfigModal
+        visible={configOpen}
+        onClose={() => setConfigOpen(false)}
+        onSaved={onRefreshHealth}
+      />
     </>
   );
 }

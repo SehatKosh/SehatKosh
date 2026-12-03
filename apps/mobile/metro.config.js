@@ -19,15 +19,11 @@ config.resolver.nodeModulesPaths = [
 ];
 
 // ─── Workspace packages expose raw .ts files ─────────────────────────────────
-config.resolver.sourceExts = [
-  "tsx",
-  "ts",
-  "jsx",
-  "js",
-  "json",
-  "cjs",
-  "mjs",
-];
+for (const ext of ["tsx", "ts", "jsx", "js", "json", "cjs", "mjs"]) {
+  if (!config.resolver.sourceExts.includes(ext)) {
+    config.resolver.sourceExts.push(ext);
+  }
+}
 
 // ─── Store cache inside the project (avoids stale monorepo-root cache) ───────
 config.cacheStores = [

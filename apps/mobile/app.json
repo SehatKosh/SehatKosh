@@ -10,9 +10,15 @@
       "android"
     ],
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "android": {
       "package": "com.sehatkosh.app",
       "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png",
+        "backgroundColor": "#FFFFFF"
+      },
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.INTERNET",
@@ -33,6 +39,11 @@
     },
     "ios": {
       "bundleIdentifier": "com.sehatkosh.app",
+      "icon": {
+        "light": "./assets/icon.png",
+        "dark": "./assets/icon-dark.png",
+        "tinted": "./assets/icon-tinted.png"
+      },
       "infoPlist": {
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true

@@ -9,12 +9,15 @@ import {
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Edit2,
   RefreshCw,
   Sparkles,
 } from "lucide-react-native";
 import { useAppTheme } from "../../constants/themeContext";
 import { RADII } from "../../constants/theme";
+import { parseAviResponse } from "../../services/promptGuard";
 
 export interface ChatMessage {
   id: string;
@@ -43,6 +46,7 @@ export function ChatMessageBubble({
 }: ChatMessageBubbleProps) {
   const { theme, isDark } = useAppTheme();
   const [showCursor, setShowCursor] = useState(true);
+  const [thinkingExpanded, setThinkingExpanded] = useState(false);
 
   // Blinking cursor during streaming
   useEffect(() => {
@@ -150,10 +154,76 @@ export function ChatMessageBubble({
     );
   }
 
-  // ── 3. Avi Response (Borderless Minimalist Typography) ─────────────────────
-  // Matches Gemini Mobile: borderless text directly on canvas, generous whitespace
+  // ── 3. Avi Response (Borderless Minimalist Typography + Collapsible Thinking)
+  const parsed = parseAviResponse(message.content);
+  const displayAnswer = parsed.answer || (parsed.isThinking ? "" : message.content);
+
   return (
     <View style={styles.assistantContainer}>
+      {parsed.thinking ? (
+        <View style={{ marginBottom: 10 }}>
+          <TouchableOpacity
+            onPress={() => setThinkingExpanded((v) => !v)}
+            activeOpacity={0.75}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              alignSelf: "flex-start",
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              backgroundColor: isDark ? "rgba(56, 189, 248, 0.08)" : "#F1F5F9",
+              borderColor: isDark ? "rgba(56, 189, 248, 0.22)" : "#CBD5E1",
+            }}
+          >
+            <Sparkles size={12} color={isDark ? "#38BDF8" : "#0284C7"} />
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: "600",
+                color: isDark ? "#7DD3FC" : "#0369A1",
+              }}
+            >
+              {parsed.isThinking && message.isStreaming
+                ? "Thinking..."
+                : message.latencyMs !== undefined
+                ? `Thought (${(message.latencyMs / 1000).toFixed(1)}s)`
+                : "Show Thinking"}
+            </Text>
+            {thinkingExpanded ? (
+              <ChevronUp size={13} color={isDark ? "#7DD3FC" : "#0369A1"} />
+            ) : (
+              <ChevronDown size={13} color={isDark ? "#7DD3FC" : "#0369A1"} />
+            )}
+          </TouchableOpacity>
+
+          {thinkingExpanded && (
+            <View
+              style={{
+                marginTop: 8,
+                padding: 12,
+                borderRadius: 12,
+                borderLeftWidth: 2,
+                borderLeftColor: isDark ? "#38BDF8" : "#0284C7",
+                backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  lineHeight: 18,
+                  color: theme.textSecondary,
+                }}
+              >
+                {parsed.thinking}
+              </Text>
+            </View>
+          )}
+        </View>
+      ) : null}
+
       {/* Response Content with bold typography */}
       <View style={styles.assistantContentWrapper}>
         <Text
@@ -162,7 +232,7 @@ export function ChatMessageBubble({
             { color: theme.textPrimary },
           ]}
         >
-          {message.content}
+          {displayAnswer}
           {message.isStreaming && (
             <Text style={{ color: "#3B82F6", fontWeight: "700" }}>
               {showCursor ? " ▌" : " "}

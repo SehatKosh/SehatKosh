@@ -12,11 +12,15 @@ import {
 } from "../services/apiClient";
 import type { ClinicalEncounter } from "../services/mockRecords";
 import {
+  buildTelemetryShareSummary,
   computeSevenDayBaseline,
   DailyTelemetrySummary,
+  EMPTY_TELEMETRY,
   fetchLiveTelemetry,
   getDailyTelemetryRollup,
+  getHasEverConnectedTelemetry,
   getHealthConnectedStatus,
+  logManualVitals,
   requestHealthPermissions,
   setHealthConnectedStatus,
   SevenDayBaseline,
@@ -68,11 +72,21 @@ export interface PatientContextType {
   isRecordsLoading: boolean;
   recordsError: string | null;
   isHealthConnected: boolean;
+  hasEverConnected: boolean;
   isSyncing: boolean;
+  telemetryShareSummary: string;
   updateTelemetry: (partial: Partial<PatientTelemetry>) => void;
   connectHealth: () => Promise<boolean>;
   disconnectHealth: () => Promise<void>;
   syncTelemetryNow: () => Promise<void>;
+  logManualVitalReading: (input: {
+    restingHr?: number | null;
+    spo2?: number | null;
+    systolicBp?: number | null;
+    diastolicBp?: number | null;
+    bloodGlucose?: number | null;
+    steps?: number | null;
+  }) => Promise<void>;
   refreshRecords: () => Promise<void>;
 }
 
@@ -107,29 +121,18 @@ export const UNIFIED_PATIENT: PatientRecord = {
 };
 
 export const UNIFIED_TELEMETRY: PatientTelemetry = {
-  steps: 6420,
-  stepGoal: 8000,
-  distanceKm: 4.8,
-  activeKcal: 285,
-  kcalGoal: 400,
-  restingHr: 72,
-  spo2: 98,
-  bloodPressure: "118/76",
-  sleepDuration: "7h 24m",
-  glucoseMgDl: 94,
-  medicationsTaken: 2,
+  ...EMPTY_TELEMETRY,
+  medicationsTaken: 0,
   medicationsTotal: 2,
-  lastSyncedAt: "Just now",
-  dataSource: "fallback",
 };
 
 export const DEFAULT_7D_BASELINE: SevenDayBaseline = {
-  avgSteps: 6850,
-  avgRestingHr: 71,
-  avgSpo2: 98,
-  avgSleepHours: 7.4,
-  avgDistanceKm: 5.1,
-  daysRecorded: 7,
+  avgSteps: 0,
+  avgRestingHr: null,
+  avgSpo2: null,
+  avgSleepHours: null,
+  avgDistanceKm: 0,
+  daysRecorded: 0,
 };
 
 const PatientContext = createContext<PatientContextType>({
@@ -141,11 +144,14 @@ const PatientContext = createContext<PatientContextType>({
   isRecordsLoading: false,
   recordsError: null,
   isHealthConnected: false,
+  hasEverConnected: false,
   isSyncing: false,
+  telemetryShareSummary: "No saved wearable or manual telemetry recorded yet.",
   updateTelemetry: () => {},
   connectHealth: async () => false,
   disconnectHealth: async () => {},
   syncTelemetryNow: async () => {},
+  logManualVitalReading: async () => {},
   refreshRecords: async () => {},
 });
 
@@ -160,6 +166,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
   const [isRecordsLoading, setIsRecordsLoading] = useState<boolean>(false);
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [isHealthConnected, setIsHealthConnected] = useState<boolean>(false);
+  const [hasEverConnected, setHasEverConnected] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   const refreshRecords = useCallback(async () => {
@@ -205,8 +212,11 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
       const baseline = computeSevenDayBaseline(rollup);
       setSevenDayBaseline(baseline);
 
-      // Throttled background sync to FastAPI EMR backend (max once per 6 hours)
-      if (rollup.length > 0) {
+      const ever = await getHasEverConnectedTelemetry();
+      setHasEverConnected(ever);
+
+      // Throttled background sync to FastAPI EMR backend (never sync Demo Baseline)
+      if (rollup.length > 0 && rollup[0].source !== "Demo Baseline") {
         syncDailySummaryToEmr(patient.id, rollup[0]).catch(() => {});
       }
     } catch (err) {
@@ -222,6 +232,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
       const granted = await requestHealthPermissions();
       setIsHealthConnected(granted);
       if (granted) {
+        setHasEverConnected(true);
         await syncTelemetryNow();
       }
       return granted;
@@ -233,7 +244,37 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
   const disconnectHealth = async (): Promise<void> => {
     await setHealthConnectedStatus(false);
     setIsHealthConnected(false);
+    await syncTelemetryNow();
   };
+
+  const logManualVitalReading = useCallback(
+    async (input: {
+      restingHr?: number | null;
+      spo2?: number | null;
+      systolicBp?: number | null;
+      diastolicBp?: number | null;
+      bloodGlucose?: number | null;
+      steps?: number | null;
+    }) => {
+      const { snapshot, rollup } = await logManualVitals(patient.id, input);
+      setHasEverConnected(true);
+      setTelemetry((prev) => ({
+        ...prev,
+        steps: snapshot.steps,
+        distanceKm: snapshot.distanceKm,
+        activeKcal: snapshot.activeKcal,
+        restingHr: snapshot.restingHr,
+        spo2: snapshot.spo2,
+        bloodPressure: snapshot.bloodPressure,
+        glucoseMgDl: snapshot.glucoseMgDl,
+        lastSyncedAt: snapshot.lastSyncedAt,
+        dataSource: snapshot.dataSource,
+      }));
+      setDailyRollup(rollup);
+      setSevenDayBaseline(computeSevenDayBaseline(rollup));
+    },
+    [patient.id]
+  );
 
   const updateTelemetry = (partial: Partial<PatientTelemetry>) => {
     setTelemetry((prev) => ({ ...prev, ...partial }));
@@ -243,9 +284,13 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const connected = await getHealthConnectedStatus();
+      const [connected, ever] = await Promise.all([
+        getHealthConnectedStatus(),
+        getHasEverConnectedTelemetry(),
+      ]);
       if (mounted) {
         setIsHealthConnected(connected);
+        setHasEverConnected(ever);
         syncTelemetryNow();
         refreshRecords();
       }
@@ -269,6 +314,8 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
     };
   }, [syncTelemetryNow]);
 
+  const telemetryShareSummary = buildTelemetryShareSummary(dailyRollup, telemetry);
+
   return (
     <PatientContext.Provider
       value={{
@@ -280,11 +327,14 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         isRecordsLoading,
         recordsError,
         isHealthConnected,
+        hasEverConnected,
         isSyncing,
+        telemetryShareSummary,
         updateTelemetry,
         connectHealth,
         disconnectHealth,
         syncTelemetryNow,
+        logManualVitalReading,
         refreshRecords,
       }}
     >

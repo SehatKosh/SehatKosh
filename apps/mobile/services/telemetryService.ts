@@ -1,9 +1,10 @@
 import { Platform, Linking } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants, { ExecutionEnvironment } from "expo-constants";
-import { saveEncounter } from "./apiClient";
+import { upsertDailyTelemetry } from "./apiClient";
 
 export const HEALTH_CONNECTED_STORAGE_KEY = "@sehatkosh/health_connected";
+export const HAS_EVER_CONNECTED_TELEMETRY_KEY = "@sehatkosh/has_ever_connected_telemetry";
 export const LAST_TELEMETRY_STORAGE_KEY = "@sehatkosh/last_telemetry";
 export const TELEMETRY_30D_ROLLUP_STORAGE_KEY = "@sehatkosh/telemetry_30d_rollup";
 export const LAST_EMR_TELEMETRY_SYNC_PREFIX = "@sehatkosh/last_emr_telemetry_sync_";
@@ -38,7 +39,7 @@ export interface DailyTelemetrySummary {
   systolicBp?: number | null;
   diastolicBp?: number | null;
   bloodGlucose?: number | null;
-  source: "Health Connect" | "Apple Health" | "Demo Baseline";
+  source: "Health Connect" | "Apple Health" | "Manual Entry" | "Demo Baseline";
 }
 
 export interface SevenDayBaseline {
@@ -49,6 +50,21 @@ export interface SevenDayBaseline {
   avgDistanceKm: number;
   daysRecorded: number;
 }
+
+export const EMPTY_TELEMETRY: UnifiedTelemetrySnapshot = {
+  steps: 0,
+  stepGoal: 8000,
+  distanceKm: 0,
+  activeKcal: 0,
+  kcalGoal: 400,
+  restingHr: null,
+  spo2: null,
+  bloodPressure: null,
+  sleepDuration: null,
+  glucoseMgDl: null,
+  lastSyncedAt: null,
+  dataSource: "fallback",
+};
 
 export const BASELINE_TELEMETRY: UnifiedTelemetrySnapshot = {
   steps: 6420,
@@ -65,12 +81,28 @@ export const BASELINE_TELEMETRY: UnifiedTelemetrySnapshot = {
   dataSource: "fallback",
 };
 
-// ─── Safe Dynamic Loading of react-native-health-connect ─────────────────────
+// ─── Safe Dynamic Loading of Native Health Modules ───────────────────────────
 let HealthConnect: any = null;
 try {
   HealthConnect = require("react-native-health-connect");
 } catch {
   HealthConnect = null;
+}
+
+let AppleHealthKit: any = null;
+try {
+  AppleHealthKit = require("react-native-health");
+} catch {
+  AppleHealthKit = null;
+}
+
+export function isAppleHealthKitAvailable(): boolean {
+  return (
+    Platform.OS === "ios" &&
+    !isRunningInExpoGo() &&
+    AppleHealthKit !== null &&
+    typeof AppleHealthKit.initHealthKit === "function"
+  );
 }
 
 export function isHealthConnectAvailable(): boolean {
@@ -97,6 +129,21 @@ export async function checkHealthSdkStatus(): Promise<{
   }
 }
 
+export async function getHasEverConnectedTelemetry(): Promise<boolean> {
+  try {
+    const saved = await AsyncStorage.getItem(HAS_EVER_CONNECTED_TELEMETRY_KEY);
+    return saved === "true";
+  } catch {
+    return false;
+  }
+}
+
+export async function setHasEverConnectedTelemetry(everConnected: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(HAS_EVER_CONNECTED_TELEMETRY_KEY, everConnected ? "true" : "false");
+  } catch {}
+}
+
 export async function getHealthConnectedStatus(): Promise<boolean> {
   try {
     const saved = await AsyncStorage.getItem(HEALTH_CONNECTED_STORAGE_KEY);
@@ -109,6 +156,9 @@ export async function getHealthConnectedStatus(): Promise<boolean> {
 export async function setHealthConnectedStatus(connected: boolean): Promise<void> {
   try {
     await AsyncStorage.setItem(HEALTH_CONNECTED_STORAGE_KEY, connected ? "true" : "false");
+    if (connected) {
+      await setHasEverConnectedTelemetry(true);
+    }
   } catch {}
 }
 
@@ -147,6 +197,30 @@ export async function requestHealthPermissions(): Promise<boolean> {
   }
 
   if (Platform.OS === "ios") {
+    if (isAppleHealthKitAvailable()) {
+      const granted = await new Promise<boolean>((resolve) => {
+        const perms = AppleHealthKit.Constants?.Permissions;
+        const options = {
+          permissions: {
+            read: [
+              perms?.Steps,
+              perms?.DistanceWalkingRunning,
+              perms?.ActiveEnergyBurned,
+              perms?.HeartRate,
+              perms?.OxygenSaturation,
+              perms?.SleepAnalysis,
+              perms?.BloodPressureSystolic,
+              perms?.BloodPressureDiastolic,
+              perms?.BloodGlucose,
+            ].filter(Boolean),
+            write: [],
+          },
+        };
+        AppleHealthKit.initHealthKit(options, (err: any) => resolve(!err));
+      });
+      await setHealthConnectedStatus(granted);
+      return granted;
+    }
     await setHealthConnectedStatus(true);
     return true;
   }
@@ -241,6 +315,11 @@ export async function getDailyTelemetryRollup(): Promise<DailyTelemetrySummary[]
   } catch (err) {
     console.warn("[TelemetryService] Failed to load 30d rollup cache:", err);
   }
+  const everConnected = await getHasEverConnectedTelemetry();
+  if (everConnected) {
+    // Once a telemetry source has ever been connected, never seed fake Demo Baseline history
+    return [];
+  }
   const defaultHistory = generateBaseline30dHistory();
   await AsyncStorage.setItem(TELEMETRY_30D_ROLLUP_STORAGE_KEY, JSON.stringify(defaultHistory));
   return defaultHistory;
@@ -251,7 +330,12 @@ export async function saveDailyTelemetrySummary(
 ): Promise<DailyTelemetrySummary[]> {
   try {
     const current = await getDailyTelemetryRollup();
-    const filtered = current.filter((item) => item.date !== summary.date);
+    // Drop synthetic Demo Baseline rows once real data starts arriving
+    const realOnly =
+      summary.source === "Demo Baseline"
+        ? current
+        : current.filter((item) => item.source !== "Demo Baseline");
+    const filtered = realOnly.filter((item) => item.date !== summary.date);
     const updated = [summary, ...filtered]
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, 30); // Maintain strictly at most 30 days (<10 KB total storage)
@@ -267,12 +351,12 @@ export async function saveDailyTelemetrySummary(
 export function computeSevenDayBaseline(summaries: DailyTelemetrySummary[]): SevenDayBaseline {
   if (!summaries || summaries.length === 0) {
     return {
-      avgSteps: 6850,
-      avgRestingHr: 71,
-      avgSpo2: 98,
-      avgSleepHours: 7.4,
-      avgDistanceKm: 5.1,
-      daysRecorded: 7,
+      avgSteps: 0,
+      avgRestingHr: null,
+      avgSpo2: null,
+      avgSleepHours: null,
+      avgDistanceKm: 0,
+      daysRecorded: 0,
     };
   }
 
@@ -308,12 +392,53 @@ export function computeSevenDayBaseline(summaries: DailyTelemetrySummary[]): Sev
   return {
     avgSteps: Math.round(totalSteps / count),
     avgDistanceKm: Number((totalDistance / count).toFixed(1)),
-    avgRestingHr: hrCount > 0 ? Math.round(hrSum / hrCount) : 71,
-    avgSpo2: spo2Count > 0 ? Math.round(spo2Sum / spo2Count) : 98,
+    avgRestingHr: hrCount > 0 ? Math.round(hrSum / hrCount) : null,
+    avgSpo2: spo2Count > 0 ? Math.round(spo2Sum / spo2Count) : null,
     avgSleepHours:
-      sleepCount > 0 ? Number(((sleepMinSum / sleepCount) / 60).toFixed(1)) : 7.4,
+      sleepCount > 0 ? Number(((sleepMinSum / sleepCount) / 60).toFixed(1)) : null,
     daysRecorded: count,
   };
+}
+
+export function buildTelemetryShareSummary(
+  summaries: DailyTelemetrySummary[],
+  snapshot?: { bloodPressure?: string | null; glucoseMgDl?: number | null }
+): string {
+  const real = summaries.filter((s) => s.source !== "Demo Baseline");
+  const target = real.length > 0 ? real : summaries;
+  if (!target.length && !snapshot) {
+    return "No saved wearable or manual telemetry recorded yet.";
+  }
+
+  const baseline = computeSevenDayBaseline(target);
+  const latest = target[0];
+  const parts: string[] = [];
+
+  if (baseline.daysRecorded > 0) {
+    parts.push(`${baseline.daysRecorded}d avg steps: ${baseline.avgSteps.toLocaleString()}`);
+  }
+  if (baseline.avgRestingHr !== null) {
+    parts.push(`avg HR: ${baseline.avgRestingHr} bpm`);
+  }
+  if (baseline.avgSpo2 !== null) {
+    parts.push(`avg SpO2: ${baseline.avgSpo2}%`);
+  }
+  if (latest?.systolicBp && latest?.diastolicBp) {
+    parts.push(`latest BP: ${latest.systolicBp}/${latest.diastolicBp} mmHg`);
+  } else if (snapshot?.bloodPressure) {
+    parts.push(`latest BP: ${snapshot.bloodPressure} mmHg`);
+  }
+  if (latest?.bloodGlucose != null) {
+    parts.push(`latest Glucose: ${latest.bloodGlucose} mg/dL`);
+  } else if (snapshot?.glucoseMgDl != null) {
+    parts.push(`latest Glucose: ${snapshot.glucoseMgDl} mg/dL`);
+  }
+  if (baseline.avgSleepHours !== null) {
+    parts.push(`avg sleep: ${baseline.avgSleepHours}h`);
+  }
+
+  const tag = real.length > 0 ? latest.source : "Demo Baseline";
+  return `[${tag}] ${parts.join(" | ")}`;
 }
 
 // ─── HL7 FHIR R4 LOINC Observation Generator ────────────────────────────────
@@ -604,6 +729,10 @@ export async function syncDailySummaryToEmr(
   summary: DailyTelemetrySummary,
   force = false
 ): Promise<{ synced: boolean; reason?: string }> {
+  if (summary.source === "Demo Baseline") {
+    return { synced: false, reason: "Skipped synthetic Demo Baseline" };
+  }
+
   const syncKey = `${LAST_EMR_TELEMETRY_SYNC_PREFIX}${summary.date}`;
   const now = Date.now();
   const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
@@ -621,14 +750,10 @@ export async function syncDailySummaryToEmr(
     }
 
     const bundle = buildFhirTelemetryObservationBundle(patientId, summary);
-    const encounterPayload = {
+    await upsertDailyTelemetry({
       patient_id: patientId,
-      physician_name: "Wearable Telemetry Engine",
-      facility_name: "SehatKosh Telemetry Sync",
       encounter_date: summary.date,
-      source_type: "WEARABLE_BLE",
-      verification_status: "PATIENT_REPORTED",
-      encounter_class: "TELEMETRY_SYNC",
+      source: summary.source,
       vitals_snapshot: {
         resting_hr: summary.restingHr,
         spo2: summary.avgSpo2,
@@ -642,9 +767,7 @@ export async function syncDailySummaryToEmr(
         source: summary.source,
       },
       fhir_bundle: bundle,
-    };
-
-    await saveEncounter(encounterPayload);
+    });
     await AsyncStorage.setItem(syncKey, String(now));
     return { synced: true };
   } catch (err: any) {
@@ -783,15 +906,11 @@ export async function fetchLiveTelemetry(): Promise<UnifiedTelemetrySnapshot> {
         }
       } catch {}
 
-      const effectiveSteps = steps > 0 ? steps : BASELINE_TELEMETRY.steps;
-      const effectiveDist = distanceKm > 0 ? distanceKm : BASELINE_TELEMETRY.distanceKm;
-      const effectiveKcal = activeKcal > 0 ? activeKcal : BASELINE_TELEMETRY.activeKcal;
-
       const snapshot: UnifiedTelemetrySnapshot = {
-        steps: effectiveSteps,
+        steps,
         stepGoal: 8000,
-        distanceKm: effectiveDist,
-        activeKcal: effectiveKcal,
+        distanceKm,
+        activeKcal,
         kcalGoal: 400,
         restingHr,
         spo2,
@@ -802,17 +921,18 @@ export async function fetchLiveTelemetry(): Promise<UnifiedTelemetrySnapshot> {
         dataSource: "health_connect",
       };
 
+      await setHasEverConnectedTelemetry(true);
       await AsyncStorage.setItem(LAST_TELEMETRY_STORAGE_KEY, JSON.stringify(snapshot));
 
       // Update 30-Day Daily Summary Cache
       const todaySummary: DailyTelemetrySummary = {
         date: now.toISOString().split("T")[0],
-        steps: effectiveSteps,
-        distanceKm: effectiveDist,
-        activeCalories: effectiveKcal,
+        steps,
+        distanceKm,
+        activeCalories: activeKcal,
         restingHr,
         avgSpo2: spo2,
-        sleepMinutes: sleepMinutes || 444, // 7h 24m baseline
+        sleepMinutes,
         systolicBp,
         diastolicBp,
         bloodGlucose: glucoseMgDl,
@@ -826,18 +946,111 @@ export async function fetchLiveTelemetry(): Promise<UnifiedTelemetrySnapshot> {
     }
   }
 
-  // Fallback / cached / simulated mode for Expo Go and unlinked builds
+  // If running on iOS native build with Apple HealthKit available and connected:
+  if (Platform.OS === "ios" && isAppleHealthKitAvailable() && isConnected) {
+    try {
+      const readMetric = <T>(fnName: string, opts: Record<string, unknown>): Promise<T | null> =>
+        new Promise((resolve) => {
+          const fn = AppleHealthKit?.[fnName];
+          if (typeof fn !== "function") return resolve(null);
+          fn(opts, (err: any, results: T) => resolve(err ? null : results));
+        });
+
+      const isoStart = startOfDay.toISOString();
+      const isoEnd = now.toISOString();
+
+      const [stepRes, distRes, calRes, hrRes, spo2Res] = await Promise.all([
+        readMetric<{ value?: number }>("getStepCount", { date: isoEnd }),
+        readMetric<{ value?: number }>("getDistanceWalkingRunning", { date: isoEnd }),
+        readMetric<Array<{ value?: number }>>("getActiveEnergyBurned", {
+          startDate: isoStart,
+          endDate: isoEnd,
+        }),
+        readMetric<Array<{ value?: number }>>("getHeartRateSamples", {
+          startDate: isoStart,
+          endDate: isoEnd,
+          limit: 1,
+          ascending: false,
+        }),
+        readMetric<Array<{ value?: number }>>("getOxygenSaturationSamples", {
+          startDate: isoStart,
+          endDate: isoEnd,
+          limit: 1,
+          ascending: false,
+        }),
+      ]);
+
+      const steps = Math.round(stepRes?.value ?? 0);
+      const distanceKm = Number(((distRes?.value ?? 0) / 1000).toFixed(1));
+      const activeKcal = Array.isArray(calRes)
+        ? Math.round(calRes.reduce((sum, item) => sum + (item?.value ?? 0), 0))
+        : 0;
+      const restingHr =
+        Array.isArray(hrRes) && hrRes[0]?.value ? Math.round(hrRes[0].value) : null;
+      const spo2 =
+        Array.isArray(spo2Res) && spo2Res[0]?.value
+          ? Math.round(spo2Res[0].value <= 1 ? spo2Res[0].value * 100 : spo2Res[0].value)
+          : null;
+
+      const snapshot: UnifiedTelemetrySnapshot = {
+        steps,
+        stepGoal: 8000,
+        distanceKm,
+        activeKcal,
+        kcalGoal: 400,
+        restingHr,
+        spo2,
+        bloodPressure: null,
+        sleepDuration: null,
+        glucoseMgDl: null,
+        lastSyncedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        dataSource: "healthkit",
+      };
+
+      await setHasEverConnectedTelemetry(true);
+      await AsyncStorage.setItem(LAST_TELEMETRY_STORAGE_KEY, JSON.stringify(snapshot));
+      await saveDailyTelemetrySummary({
+        date: now.toISOString().split("T")[0],
+        steps,
+        distanceKm,
+        activeCalories: activeKcal,
+        restingHr,
+        avgSpo2: spo2,
+        sleepMinutes: null,
+        systolicBp: null,
+        diastolicBp: null,
+        bloodGlucose: null,
+        source: "Apple Health",
+      });
+
+      return snapshot;
+    } catch (err) {
+      console.warn("[TelemetryService] Failed to read Apple HealthKit, falling back:", err);
+    }
+  }
+
+  // Fallback / cached / first-install preview mode
+  const everConnected = await getHasEverConnectedTelemetry();
   try {
     const cached = await AsyncStorage.getItem(LAST_TELEMETRY_STORAGE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached) as UnifiedTelemetrySnapshot;
       return {
         ...parsed,
-        lastSyncedAt: parsed.lastSyncedAt || "Synced",
+        lastSyncedAt: parsed.lastSyncedAt || "Cached",
         dataSource: isConnected ? "simulated" : "fallback",
       };
     }
   } catch {}
+
+  if (everConnected) {
+    // Once a device has ever been connected, never revert to dummy baseline values
+    return {
+      ...EMPTY_TELEMETRY,
+      lastSyncedAt: null,
+      dataSource: "fallback",
+    };
+  }
 
   const todaySummary: DailyTelemetrySummary = {
     date: now.toISOString().split("T")[0],
@@ -859,4 +1072,80 @@ export async function fetchLiveTelemetry(): Promise<UnifiedTelemetrySnapshot> {
     lastSyncedAt: isConnected ? "Just now" : null,
     dataSource: isConnected ? "simulated" : "fallback",
   };
+}
+
+export async function logManualVitals(
+  patientId: string,
+  input: {
+    restingHr?: number | null;
+    spo2?: number | null;
+    systolicBp?: number | null;
+    diastolicBp?: number | null;
+    bloodGlucose?: number | null;
+    steps?: number | null;
+  }
+): Promise<{ snapshot: UnifiedTelemetrySnapshot; rollup: DailyTelemetrySummary[] }> {
+  await setHasEverConnectedTelemetry(true);
+  const now = new Date();
+  const today = now.toISOString().split("T")[0];
+  const timeLabel = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  let baseSnapshot: UnifiedTelemetrySnapshot = { ...EMPTY_TELEMETRY };
+  try {
+    const raw = await AsyncStorage.getItem(LAST_TELEMETRY_STORAGE_KEY);
+    if (raw) {
+      baseSnapshot = { ...EMPTY_TELEMETRY, ...(JSON.parse(raw) as UnifiedTelemetrySnapshot) };
+    }
+  } catch {}
+
+  const hasBp = input.systolicBp != null && input.diastolicBp != null;
+  const nextSnapshot: UnifiedTelemetrySnapshot = {
+    ...baseSnapshot,
+    steps: input.steps != null ? input.steps : baseSnapshot.steps,
+    distanceKm:
+      input.steps != null ? Number((input.steps * 0.00075).toFixed(1)) : baseSnapshot.distanceKm,
+    activeKcal:
+      input.steps != null ? Math.round(input.steps * 0.044) : baseSnapshot.activeKcal,
+    restingHr: input.restingHr !== undefined ? input.restingHr : baseSnapshot.restingHr,
+    spo2: input.spo2 !== undefined ? input.spo2 : baseSnapshot.spo2,
+    bloodPressure: hasBp
+      ? `${input.systolicBp}/${input.diastolicBp}`
+      : baseSnapshot.bloodPressure,
+    glucoseMgDl: input.bloodGlucose !== undefined ? input.bloodGlucose : baseSnapshot.glucoseMgDl,
+    lastSyncedAt: timeLabel,
+    dataSource: baseSnapshot.dataSource === "health_connect" ? "health_connect" : "simulated",
+  };
+
+  await AsyncStorage.setItem(LAST_TELEMETRY_STORAGE_KEY, JSON.stringify(nextSnapshot));
+
+  const existingRollup = await getDailyTelemetryRollup();
+  const existingToday = existingRollup.find(
+    (d) => d.date === today && d.source !== "Demo Baseline"
+  );
+
+  const [parsedSys, parsedDia] = (nextSnapshot.bloodPressure || "")
+    .split("/")
+    .map((v) => Number(v));
+
+  const todaySummary: DailyTelemetrySummary = {
+    date: today,
+    steps: nextSnapshot.steps,
+    distanceKm: nextSnapshot.distanceKm,
+    activeCalories: nextSnapshot.activeKcal,
+    restingHr: nextSnapshot.restingHr,
+    avgSpo2: nextSnapshot.spo2,
+    sleepMinutes: existingToday?.sleepMinutes ?? null,
+    systolicBp: hasBp ? input.systolicBp! : Number.isFinite(parsedSys) ? parsedSys : null,
+    diastolicBp: hasBp ? input.diastolicBp! : Number.isFinite(parsedDia) ? parsedDia : null,
+    bloodGlucose: nextSnapshot.glucoseMgDl,
+    source:
+      existingToday?.source && existingToday.source !== "Demo Baseline"
+        ? existingToday.source
+        : "Manual Entry",
+  };
+
+  const updatedRollup = await saveDailyTelemetrySummary(todaySummary);
+  syncDailySummaryToEmr(patientId, todaySummary, true).catch(() => {});
+
+  return { snapshot: nextSnapshot, rollup: updatedRollup };
 }

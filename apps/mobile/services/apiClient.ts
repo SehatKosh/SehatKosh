@@ -540,3 +540,73 @@ export const listSessions = async (): Promise<ClinicalSession[]> => {
     summary: enc.summary,
   }));
 };
+
+export interface DailyTelemetryUpsertPayload {
+  patient_id: string;
+  encounter_date: string;
+  source: string;
+  vitals_snapshot: Record<string, unknown>;
+  fhir_bundle: Record<string, unknown>;
+}
+
+export interface TelemetrySummaryApiResponse {
+  patient_id: string;
+  days_requested: number;
+  days_recorded: number;
+  summary_text: string;
+  records: Array<{
+    encounter_id: string;
+    encounter_date: string;
+    source: string;
+    vitals_snapshot: Record<string, unknown>;
+  }>;
+}
+
+export const upsertDailyTelemetry = async (
+  payload: DailyTelemetryUpsertPayload
+): Promise<void> => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(`${BASE_URL}/telemetry/daily`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Patient-Id": payload.patient_id,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!response.ok) {
+      throw new ApiError(`Failed to upsert telemetry (HTTP ${response.status})`, response.status);
+    }
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    if (err instanceof ApiError) throw err;
+    throw new ApiError((err as Error)?.message || "Telemetry upsert failed.", 0);
+  }
+};
+
+export const getTelemetrySummary = async (
+  patientId: string = DEFAULT_PATIENT_ID,
+  days = 7
+): Promise<TelemetrySummaryApiResponse> => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(`${BASE_URL}/telemetry/${patientId}/summary?days=${days}`, {
+      headers: { "X-Patient-Id": patientId },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!response.ok) {
+      throw new ApiError(`Failed to fetch telemetry summary (HTTP ${response.status})`, response.status);
+    }
+    return (await response.json()) as TelemetrySummaryApiResponse;
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    if (err instanceof ApiError) throw err;
+    throw new ApiError((err as Error)?.message || "Telemetry summary fetch failed.", 0);
+  }
+};

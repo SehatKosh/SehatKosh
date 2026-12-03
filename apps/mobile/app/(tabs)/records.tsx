@@ -45,6 +45,8 @@ export default function RecordsScreen() {
   const {
     patient,
     encounters,
+    dailyRollup,
+    telemetryShareSummary,
     isRecordsLoading,
     recordsError,
     refreshRecords,
@@ -130,7 +132,13 @@ export default function RecordsScreen() {
     ]);
   };
 
-  const groupedRecords = groupByMonth(encounters);
+  const clinicalEncounters = encounters.filter(
+    (e) => e.doctor !== "Wearable Telemetry Engine"
+  );
+  const groupedRecords = groupByMonth(clinicalEncounters);
+  const savedRealTelemetryDays = dailyRollup.filter(
+    (d) => d.source !== "Demo Baseline"
+  ).length;
 
   const filteredGroups = search.trim()
     ? groupedRecords
@@ -243,6 +251,31 @@ export default function RecordsScreen() {
               ]}
             >
               Verified record saved to PostgreSQL EMR, FHIR R4 & S3 Vault.
+            </Text>
+          </View>
+        )}
+
+        {/* ── Saved Telemetry Summary (for Doctors & AI Sharing) ───────── */}
+        {activeTab === "history" && (
+          <View
+            style={{
+              marginBottom: 14,
+              padding: 14,
+              borderRadius: 16,
+              borderWidth: 1,
+              backgroundColor: isDark ? "rgba(56, 189, 248, 0.06)" : "#F8FAFC",
+              borderColor: isDark ? "rgba(56, 189, 248, 0.2)" : "#E2E8F0",
+              gap: 4,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Activity size={14} color={isDark ? "#38BDF8" : "#0284C7"} />
+              <Text style={{ fontSize: 12, fontWeight: "700", color: isDark ? "#38BDF8" : "#0284C7" }}>
+                Saved Telemetry Summary ({savedRealTelemetryDays > 0 ? `${savedRealTelemetryDays}d real` : "Preview"})
+              </Text>
+            </View>
+            <Text style={{ fontSize: 12, lineHeight: 17, color: colors.textSecondary }}>
+              {telemetryShareSummary}
             </Text>
           </View>
         )}

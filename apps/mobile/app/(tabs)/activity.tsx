@@ -29,9 +29,12 @@ export default function ActivityScreen() {
   const {
     patient,
     telemetry,
+    dailyRollup,
     isHealthConnected,
+    hasEverConnected,
     isSyncing,
     syncTelemetryNow,
+    logManualVitalReading,
   } = usePatient();
 
   const [selectedMetric, setSelectedMetric] = useState<MetricDetailData | null>(
@@ -39,71 +42,111 @@ export default function ActivityScreen() {
   );
   const [syncModalVisible, setSyncModalVisible] = useState(false);
 
+  const orderedAsc = [...dailyRollup].reverse();
+  const extractSeries = (
+    days: number,
+    pick: (d: (typeof dailyRollup)[number]) => number | null | undefined
+  ): number[] =>
+    orderedAsc
+      .slice(-days)
+      .map(pick)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+
+  const buildRecent = (
+    pickLabel: (d: (typeof dailyRollup)[number]) => string | null
+  ) =>
+    dailyRollup
+      .map((d) => {
+        const val = pickLabel(d);
+        return val ? { time: `${d.date} (${d.source})`, value: val } : null;
+      })
+      .filter((x): x is { time: string; value: string } => x !== null)
+      .slice(0, 3);
+
+  const toBars = (vals: number[], fallbackVal: number | null): number[] => {
+    if (vals.length >= 2) return vals.slice(-8);
+    if (vals.length === 1) return [vals[0]];
+    if (fallbackVal && fallbackVal > 0) return [fallbackVal];
+    return [0];
+  };
+
+  const hr7d = extractSeries(7, (d) => d.restingHr);
+  const hr30d = extractSeries(30, (d) => d.restingHr);
+  const spo27d = extractSeries(7, (d) => d.avgSpo2);
+  const spo230d = extractSeries(30, (d) => d.avgSpo2);
+  const bp7d = extractSeries(7, (d) => d.systolicBp);
+  const bp30d = extractSeries(30, (d) => d.systolicBp);
+  const sleep7d = extractSeries(7, (d) =>
+    d.sleepMinutes ? Number((d.sleepMinutes / 60).toFixed(1)) : null
+  );
+  const sleep30d = extractSeries(30, (d) =>
+    d.sleepMinutes ? Number((d.sleepMinutes / 60).toFixed(1)) : null
+  );
+  const dist7d = extractSeries(7, (d) => d.distanceKm);
+  const dist30d = extractSeries(30, (d) => d.distanceKm);
+  const gluc7d = extractSeries(7, (d) => d.bloodGlucose);
+  const gluc30d = extractSeries(30, (d) => d.bloodGlucose);
+
   const METRIC_DETAILS: Record<string, MetricDetailData> = {
     hr: {
       id: "hr",
       label: "Heart Rate",
       currentValue: telemetry.restingHr !== null ? String(telemetry.restingHr) : "--",
       unit: "BPM",
-      status: telemetry.restingHr !== null ? "Resting Optimal" : "No reading today",
+      status: telemetry.restingHr !== null ? "Recorded" : "No reading today",
       statusColor: telemetry.restingHr !== null ? "#10B981" : colors.textMuted,
-      minRange: "58 BPM",
-      maxRange: "96 BPM",
-      sparklinePoints: telemetry.restingHr !== null ? [68, 72, 70, 75, 73, 71, telemetry.restingHr] : [],
-      recentReadings: telemetry.restingHr !== null
-        ? [
-            { time: "Live Synced", value: String(telemetry.restingHr) },
-            { time: "Yesterday", value: "68" },
-          ]
-        : [{ time: "Status", value: "Not measured today" }],
+      minRange: "--",
+      maxRange: "--",
+      sparklinePoints: hr7d.slice(-2),
+      series7d: hr7d,
+      series30d: hr30d,
+      recentReadings: buildRecent((d) => (d.restingHr ? `${d.restingHr} BPM` : null)),
     },
     spo2: {
       id: "spo2",
       label: "Blood Oxygen",
       currentValue: telemetry.spo2 !== null ? String(telemetry.spo2) : "--",
       unit: "%",
-      status: telemetry.spo2 !== null ? "Optimal Saturation" : "No reading today",
+      status: telemetry.spo2 !== null ? "Recorded" : "No reading today",
       statusColor: telemetry.spo2 !== null ? "#10B981" : colors.textMuted,
-      minRange: "96%",
-      maxRange: "99%",
-      sparklinePoints: telemetry.spo2 !== null ? [97, 98, 98, 99, 98, 98, telemetry.spo2] : [],
-      recentReadings: telemetry.spo2 !== null
-        ? [
-            { time: "Live Synced", value: String(telemetry.spo2) },
-            { time: "Yesterday", value: "98" },
-          ]
-        : [{ time: "Status", value: "Not measured today" }],
+      minRange: "--",
+      maxRange: "--",
+      sparklinePoints: spo27d.slice(-2),
+      series7d: spo27d,
+      series30d: spo230d,
+      recentReadings: buildRecent((d) => (d.avgSpo2 ? `${d.avgSpo2}%` : null)),
     },
     bp: {
       id: "bp",
       label: "Blood Pressure",
       currentValue: telemetry.bloodPressure || "--",
       unit: "mmHg",
-      status: telemetry.bloodPressure ? "Controlled (Atenolol 50mg)" : "No reading today",
+      status: telemetry.bloodPressure ? "Recorded" : "No reading today",
       statusColor: telemetry.bloodPressure ? "#10B981" : colors.textMuted,
-      minRange: "114/72 mmHg",
-      maxRange: "128/82 mmHg",
-      sparklinePoints: telemetry.bloodPressure ? [116, 120, 118, 117, 119, 118] : [],
-      recentReadings: telemetry.bloodPressure
-        ? [
-            { time: "Clinical Baseline", value: telemetry.bloodPressure },
-            { time: "Yesterday", value: "116/74" },
-          ]
-        : [{ time: "Status", value: "Not measured today" }],
+      minRange: "--",
+      maxRange: "--",
+      sparklinePoints: bp7d.slice(-2),
+      series7d: bp7d,
+      series30d: bp30d,
+      recentReadings: buildRecent((d) =>
+        d.systolicBp && d.diastolicBp ? `${d.systolicBp}/${d.diastolicBp} mmHg` : null
+      ),
     },
     sleep: {
       id: "sleep",
       label: "Sleep",
       currentValue: telemetry.sleepDuration || "--",
-      unit: "",
-      status: telemetry.sleepDuration ? "Restorative Stage" : "No sleep session recorded",
+      unit: "hrs",
+      status: telemetry.sleepDuration ? "Recorded" : "No sleep session recorded",
       statusColor: telemetry.sleepDuration ? "#818CF8" : colors.textMuted,
-      minRange: "6h 20m",
-      maxRange: "8h 10m",
-      sparklinePoints: telemetry.sleepDuration ? [6.5, 7.2, 6.8, 7.5, 7.1, 7.4] : [],
-      recentReadings: telemetry.sleepDuration
-        ? [{ time: "Last Recorded", value: telemetry.sleepDuration }]
-        : [{ time: "Status", value: "No sleep logged" }],
+      minRange: "--",
+      maxRange: "--",
+      sparklinePoints: sleep7d.slice(-2),
+      series7d: sleep7d,
+      series30d: sleep30d,
+      recentReadings: buildRecent((d) =>
+        d.sleepMinutes ? `${Math.floor(d.sleepMinutes / 60)}h ${d.sleepMinutes % 60}m` : null
+      ),
     },
     steps: {
       id: "steps",
@@ -112,31 +155,55 @@ export default function ActivityScreen() {
       unit: "KM",
       status: `${Math.round((telemetry.steps / telemetry.stepGoal) * 100)}% of Daily Goal`,
       statusColor: "#38BDF8",
-      minRange: "3.2 KM",
-      maxRange: "6.5 KM",
-      sparklinePoints: [3.2, 4.1, 5.2, 4.4, 5.9, telemetry.distanceKm],
-      recentReadings: [
-        { time: "Today (Live)", value: `${telemetry.distanceKm} KM` },
-        { time: "Yesterday", value: "5.9 KM" },
-      ],
+      minRange: "--",
+      maxRange: "--",
+      sparklinePoints: dist7d.slice(-2),
+      series7d: dist7d,
+      series30d: dist30d,
+      recentReadings: buildRecent((d) =>
+        d.distanceKm > 0 ? `${d.distanceKm} KM (${d.steps.toLocaleString()} steps)` : null
+      ),
     },
     glucose: {
       id: "glucose",
       label: "Blood Glucose",
       currentValue: telemetry.glucoseMgDl !== null ? String(telemetry.glucoseMgDl) : "--",
       unit: "mg/dL",
-      status: telemetry.glucoseMgDl !== null ? "Fasting Baseline" : "No reading today",
+      status: telemetry.glucoseMgDl !== null ? "Recorded" : "No reading today",
       statusColor: telemetry.glucoseMgDl !== null ? "#10B981" : colors.textMuted,
-      minRange: "85 mg/dL",
-      maxRange: "105 mg/dL",
-      sparklinePoints: telemetry.glucoseMgDl !== null ? [96, 92, 98, 95, telemetry.glucoseMgDl] : [],
-      recentReadings: telemetry.glucoseMgDl !== null
-        ? [
-            { time: "Clinical Baseline", value: `${telemetry.glucoseMgDl}` },
-            { time: "Yesterday", value: "92" },
-          ]
-        : [{ time: "Status", value: "Not measured today" }],
+      minRange: "--",
+      maxRange: "--",
+      sparklinePoints: gluc7d.slice(-2),
+      series7d: gluc7d,
+      series30d: gluc30d,
+      recentReadings: buildRecent((d) => (d.bloodGlucose ? `${d.bloodGlucose} mg/dL` : null)),
     },
+  };
+
+  const handleLogReading = async (id: string, rawValue: string) => {
+    if (id === "bp") {
+      const match = rawValue.match(/^(\d{2,3})\s*\/\s*(\d{2,3})$/);
+      if (!match) {
+        throw new Error("Enter blood pressure as systolic/diastolic, e.g. 120/80.");
+      }
+      await logManualVitalReading({
+        systolicBp: Number(match[1]),
+        diastolicBp: Number(match[2]),
+      });
+      setSelectedMetric(null);
+      return;
+    }
+
+    const num = Number(rawValue);
+    if (!Number.isFinite(num) || num <= 0) {
+      throw new Error("Please enter a valid positive number.");
+    }
+
+    if (id === "hr") await logManualVitalReading({ restingHr: Math.round(num) });
+    else if (id === "spo2") await logManualVitalReading({ spo2: Math.min(100, Math.round(num)) });
+    else if (id === "glucose") await logManualVitalReading({ bloodGlucose: Math.round(num) });
+    else if (id === "steps") await logManualVitalReading({ steps: Math.round(num) });
+    setSelectedMetric(null);
   };
 
   const handleCardPress = (id: string) => {
@@ -153,6 +220,8 @@ export default function ActivityScreen() {
     ? "Syncing..."
     : isHealthConnected
     ? platformName
+    : hasEverConnected
+    ? "Disconnected"
     : "Connect Watch";
 
   const syncPillColor = isSyncing
@@ -268,7 +337,7 @@ export default function ActivityScreen() {
                 unit="BPM"
                 accentColor="#FA114F"
                 valueColor="#FA114F"
-                bars={[30, 45, 65, 72, 75, 71, 74, 72]}
+                bars={toBars(hr7d, telemetry.restingHr)}
                 onPress={handleCardPress}
               />
             </View>
@@ -281,7 +350,7 @@ export default function ActivityScreen() {
                 unit="%"
                 accentColor="#0284C7"
                 valueColor="#0284C7"
-                bars={[92, 95, 98, 98, 97, 98, 99, 98]}
+                bars={toBars(spo27d, telemetry.spo2)}
                 onPress={handleCardPress}
               />
             </View>
@@ -298,7 +367,7 @@ export default function ActivityScreen() {
                 unit="mmHg"
                 accentColor="#F59E0B"
                 valueColor="#F59E0B"
-                bars={[45, 65, 75, 70, 78, 72, 80, 75]}
+                bars={toBars(bp7d, telemetry.bloodPressure ? Number(telemetry.bloodPressure.split("/")[0]) : null)}
                 onPress={handleCardPress}
               />
             </View>
@@ -310,7 +379,7 @@ export default function ActivityScreen() {
                 value={telemetry.sleepDuration || "--"}
                 accentColor="#818CF8"
                 valueColor="#818CF8"
-                bars={[90, 85, 92, 70, 30, 10, 0, 15]}
+                bars={toBars(sleep7d, telemetry.sleepDuration ? 7 : null)}
                 onPress={handleCardPress}
               />
             </View>
@@ -327,7 +396,7 @@ export default function ActivityScreen() {
                 unit="KM"
                 accentColor="#38BDF8"
                 valueColor="#38BDF8"
-                bars={[20, 45, 60, 55, 75, 80, 85, 60]}
+                bars={toBars(dist7d, telemetry.distanceKm)}
                 onPress={handleCardPress}
               />
             </View>
@@ -340,7 +409,7 @@ export default function ActivityScreen() {
                 unit="mg/dL"
                 accentColor="#10B981"
                 valueColor="#10B981"
-                bars={[35, 55, 75, 65, 70, 85, 72, 60]}
+                bars={toBars(gluc7d, telemetry.glucoseMgDl)}
                 onPress={handleCardPress}
               />
             </View>
@@ -352,6 +421,7 @@ export default function ActivityScreen() {
       <MetricDetailSheet
         data={selectedMetric}
         onClose={() => setSelectedMetric(null)}
+        onLogReading={handleLogReading}
       />
 
       {/* ── Wearable Telemetry Sync Modal ── */}

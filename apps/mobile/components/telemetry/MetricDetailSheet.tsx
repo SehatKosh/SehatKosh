@@ -1,15 +1,18 @@
 import React, { useState } from "react";
 import {
+  ActivityIndicator,
+  Alert,
   Dimensions,
   Modal,
+  Pressable,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   View,
 } from "react-native";
 import Svg, { Defs, LinearGradient, Path, Stop } from "react-native-svg";
-import { MessageSquare, Sparkles, X } from "lucide-react-native";
+import { MessageSquare, Plus, X } from "lucide-react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../context/ThemeContext";
@@ -24,39 +27,81 @@ export interface MetricDetailData {
   minRange?: string;
   maxRange?: string;
   sparklinePoints: number[];
+  series7d?: number[];
+  series30d?: number[];
   recentReadings: Array<{ time: string; value: string }>;
 }
 
 interface MetricDetailSheetProps {
   data: MetricDetailData | null;
   onClose: () => void;
+  onLogReading?: (id: string, rawValue: string) => Promise<void>;
 }
 
 const { width } = Dimensions.get("window");
 
-export function MetricDetailSheet({ data, onClose }: MetricDetailSheetProps) {
+const INPUT_HINTS: Record<string, string> = {
+  hr: "e.g. 74",
+  spo2: "e.g. 98",
+  bp: "e.g. 120/80",
+  glucose: "e.g. 96",
+  steps: "e.g. 5200",
+};
+
+export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailSheetProps) {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const [range, setRange] = useState<"24H" | "7D" | "30D">("7D");
+  const [showLogInput, setShowLogInput] = useState(false);
+  const [logValue, setLogValue] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
 
   if (!data) return null;
 
   const graphWidth = width - 64;
   const graphHeight = 100;
-  const points = data.sparklinePoints;
+  const rawPoints =
+    range === "30D" && data.series30d && data.series30d.length > 0
+      ? data.series30d
+      : range === "7D" && data.series7d && data.series7d.length > 0
+      ? data.series7d
+      : data.sparklinePoints;
 
-  const min = Math.min(...points);
-  const max = Math.max(...points);
+  const points = rawPoints.length === 1 ? [rawPoints[0], rawPoints[0]] : rawPoints;
+  const hasChart = points.length >= 2;
+  const min = hasChart ? Math.min(...points) : 0;
+  const max = hasChart ? Math.max(...points) : 0;
   const delta = max - min || 1;
 
-  const pathCoordinates = points.map((p, index) => {
-    const x = (index / (points.length - 1)) * graphWidth;
-    const y = graphHeight - ((p - min) / delta) * (graphHeight - 20) - 10;
-    return `${index === 0 ? "M" : "L"} ${x} ${y}`;
-  });
+  const pathCoordinates = hasChart
+    ? points.map((p, index) => {
+        const x = (index / (points.length - 1)) * graphWidth;
+        const y = graphHeight - ((p - min) / delta) * (graphHeight - 20) - 10;
+        return `${index === 0 ? "M" : "L"} ${x} ${y}`;
+      })
+    : [];
 
   const linePath = pathCoordinates.join(" ");
-  const areaPath = `${linePath} L ${graphWidth} ${graphHeight} L 0 ${graphHeight} Z`;
+  const areaPath = hasChart ? `${linePath} L ${graphWidth} ${graphHeight} L 0 ${graphHeight} Z` : "";
+
+  const canLogManually = Boolean(onLogReading && INPUT_HINTS[data.id]);
+
+  const handleSaveManual = async () => {
+    if (!onLogReading || !logValue.trim()) return;
+    setIsSaving(true);
+    try {
+      await onLogReading(data.id, logValue.trim());
+      setLogValue("");
+      setShowLogInput(false);
+    } catch (err) {
+      Alert.alert(
+        "Invalid Reading",
+        err instanceof Error ? err.message : "Please enter a valid number."
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const handleAskAvi = () => {
     const query = `Analyze my recent ${data.label} reading of ${data.currentValue} ${data.unit || ""}.`;
@@ -74,19 +119,18 @@ export function MetricDetailSheet({ data, onClose }: MetricDetailSheetProps) {
       animationType="slide"
       onRequestClose={onClose}
     >
-      <TouchableWithoutFeedback onPress={onClose}>
-        <View style={styles.backdrop}>
-          <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
-            <View
-              style={[
-                styles.sheetContainer,
-                {
-                  backgroundColor: colors.surfaceElevated,
-                  borderColor: colors.borderStrong,
-                  paddingBottom: Math.max(insets.bottom, 24),
-                },
-              ]}
-            >
+      <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View
+          style={[
+            styles.sheetContainer,
+            {
+              backgroundColor: colors.surfaceElevated,
+              borderColor: colors.borderStrong,
+              paddingBottom: Math.max(insets.bottom, 24),
+            },
+          ]}
+        >
               {/* Handle bar */}
               <View style={styles.handleBar} />
 
@@ -194,34 +238,61 @@ export function MetricDetailSheet({ data, onClose }: MetricDetailSheetProps) {
                 ))}
               </View>
 
-              {/* 7-Day Trend Sparkline Graph */}
+              {/* Saved Trend Sparkline Graph */}
               <View style={styles.chartContainer}>
-                <Svg width={graphWidth} height={graphHeight}>
-                  <Defs>
-                    <LinearGradient id="sheetGrad" x1="0" y1="0" x2="0" y2="1">
-                      <Stop
-                        offset="0%"
-                        stopColor={data.statusColor}
-                        stopOpacity="0.35"
-                      />
-                      <Stop
-                        offset="100%"
-                        stopColor={data.statusColor}
-                        stopOpacity="0.0"
-                      />
-                    </LinearGradient>
-                  </Defs>
-                  <Path d={areaPath} fill="url(#sheetGrad)" />
-                  <Path
-                    d={linePath}
-                    fill="none"
-                    stroke={data.statusColor}
-                    strokeWidth={2.8}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </Svg>
+                {hasChart ? (
+                  <Svg width={graphWidth} height={graphHeight}>
+                    <Defs>
+                      <LinearGradient id="sheetGrad" x1="0" y1="0" x2="0" y2="1">
+                        <Stop
+                          offset="0%"
+                          stopColor={data.statusColor}
+                          stopOpacity="0.35"
+                        />
+                        <Stop
+                          offset="100%"
+                          stopColor={data.statusColor}
+                          stopOpacity="0.0"
+                        />
+                      </LinearGradient>
+                    </Defs>
+                    <Path d={areaPath} fill="url(#sheetGrad)" />
+                    <Path
+                      d={linePath}
+                      fill="none"
+                      stroke={data.statusColor}
+                      strokeWidth={2.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </Svg>
+                ) : (
+                  <Text style={{ fontSize: 12, color: colors.textMuted, textAlign: "center" }}>
+                    No saved trend points yet for this range.
+                  </Text>
+                )}
               </View>
+
+              {/* Recent Saved Readings */}
+              {data.recentReadings.length > 0 && (
+                <View style={{ gap: 6 }}>
+                  {data.recentReadings.slice(0, 3).map((r, idx) => (
+                    <View
+                      key={`${r.time}-${idx}`}
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        paddingHorizontal: 4,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>{r.time}</Text>
+                      <Text style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary }}>
+                        {r.value}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
 
               {/* Min/Max Baseline Indicator */}
               <View
@@ -235,21 +306,87 @@ export function MetricDetailSheet({ data, onClose }: MetricDetailSheetProps) {
               >
                 <View style={styles.rangeItem}>
                   <Text style={[styles.rangeLabel, { color: colors.textSecondary }]}>
-                    Min Range
+                    Min ({range})
                   </Text>
                   <Text style={[styles.rangeVal, { color: colors.textPrimary }]}>
-                    {data.minRange || `${min} ${data.unit}`}
+                    {hasChart ? `${min} ${data.unit}` : data.minRange || "--"}
                   </Text>
                 </View>
                 <View style={styles.rangeItem}>
                   <Text style={[styles.rangeLabel, { color: colors.textSecondary }]}>
-                    Max Range
+                    Max ({range})
                   </Text>
                   <Text style={[styles.rangeVal, { color: colors.textPrimary }]}>
-                    {data.maxRange || `${max} ${data.unit}`}
+                    {hasChart ? `${max} ${data.unit}` : data.maxRange || "--"}
                   </Text>
                 </View>
               </View>
+
+              {/* Manual Vital Entry */}
+              {canLogManually && (
+                showLogInput ? (
+                  <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                    <TextInput
+                      value={logValue}
+                      onChangeText={setLogValue}
+                      placeholder={INPUT_HINTS[data.id]}
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType={data.id === "bp" ? "numbers-and-punctuation" : "numeric"}
+                      style={{
+                        flex: 1,
+                        height: 42,
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: colors.borderStrong,
+                        paddingHorizontal: 12,
+                        color: colors.textPrimary,
+                        backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
+                      }}
+                    />
+                    <TouchableOpacity
+                      onPress={handleSaveManual}
+                      disabled={isSaving}
+                      style={{
+                        height: 42,
+                        paddingHorizontal: 16,
+                        borderRadius: 12,
+                        backgroundColor: "#10B981",
+                        justifyContent: "center",
+                        alignItems: "center",
+                      }}
+                    >
+                      {isSaving ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>
+                          Save
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    onPress={() => setShowLogInput(true)}
+                    activeOpacity={0.75}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      height: 40,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: colors.borderStrong,
+                      backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
+                    }}
+                  >
+                    <Plus size={15} color={colors.textPrimary} />
+                    <Text style={{ fontSize: 13, fontWeight: "600", color: colors.textPrimary }}>
+                      Log {data.label} Manually
+                    </Text>
+                  </TouchableOpacity>
+                )
+              )}
 
               {/* Quick Action: "Ask Avi About This Metric" */}
               <TouchableOpacity
@@ -265,10 +402,8 @@ export function MetricDetailSheet({ data, onClose }: MetricDetailSheetProps) {
                   Ask Avi About My {data.label}
                 </Text>
               </TouchableOpacity>
-            </View>
-          </TouchableWithoutFeedback>
         </View>
-      </TouchableWithoutFeedback>
+      </View>
     </Modal>
   );
 }

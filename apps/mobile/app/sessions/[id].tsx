@@ -1,8 +1,10 @@
+import { useEffect, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import {
   ArrowLeft,
   FileCode2,
   FileText,
+  FlaskConical,
   Stethoscope,
   Pill,
   ClipboardList,
@@ -10,6 +12,7 @@ import {
   Microscope,
 } from "lucide-react-native";
 import {
+  ActivityIndicator,
   Alert,
   ScrollView,
   StyleSheet,
@@ -18,7 +21,11 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { getEncounterById } from "../../services/mockRecords";
+import { getEncounterDetails } from "../../services/apiClient";
+import {
+  ClinicalEncounter,
+  getEncounterById,
+} from "../../services/mockRecords";
 import { useTheme } from "../../context/ThemeContext";
 
 const SOAP_CONFIG = [
@@ -62,7 +69,33 @@ export default function SessionDetailScreen() {
   const { colors, isDark } = useTheme();
   const topPadding = Math.max(insets.top, 16) + 8;
 
-  const encounter = getEncounterById(id);
+  const [encounter, setEncounter] = useState<ClinicalEncounter | undefined>(() =>
+    id ? getEncounterById(id) : undefined
+  );
+  const [loading, setLoading] = useState(!encounter && Boolean(id));
+
+  useEffect(() => {
+    if (!encounter && id) {
+      setLoading(true);
+      getEncounterDetails(id)
+        .then(setEncounter)
+        .catch(() => {})
+        .finally(() => setLoading(false));
+    }
+  }, [id, encounter]);
+
+  if (loading) {
+    return (
+      <View
+        style={[
+          styles.fallbackRoot,
+          { backgroundColor: colors.canvas, paddingTop: topPadding },
+        ]}
+      >
+        <ActivityIndicator size="large" color="#0284C7" />
+      </View>
+    );
+  }
 
   if (!encounter) {
     return (
@@ -313,6 +346,111 @@ export default function SessionDetailScreen() {
                 </View>
               </View>
             ))}
+          </>
+        )}
+
+        {/* ── Lab Observations ────────────────────────────── */}
+        {encounter.labObservations && encounter.labObservations.length > 0 && (
+          <>
+            <Text
+              style={[
+                styles.sectionHeading,
+                { color: colors.textPrimary },
+              ]}
+            >
+              Lab & Vital Observations
+            </Text>
+            {encounter.labObservations.map((lab, idx) => (
+              <View
+                key={`${lab.testName}-${idx}`}
+                style={[
+                  styles.medCard,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.medHeaderRow}>
+                  <View
+                    style={[
+                      styles.medIconBox,
+                      {
+                        backgroundColor: isDark
+                          ? "rgba(124, 58, 237, 0.15)"
+                          : "#F5F3FF",
+                      },
+                    ]}
+                  >
+                    <FlaskConical size={18} color="#7C3AED" />
+                  </View>
+                  <View style={styles.medMeta}>
+                    <Text
+                      style={[styles.medName, { color: colors.textPrimary }]}
+                    >
+                      {lab.testName}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.medForm,
+                        { color: colors.textSecondary },
+                      ]}
+                    >
+                      {lab.value}
+                      {lab.unit ? ` ${lab.unit}` : ""}
+                      {lab.referenceRange
+                        ? ` · Ref: ${lab.referenceRange}`
+                        : ""}
+                    </Text>
+                  </View>
+                  {lab.flag && lab.flag !== "UNKNOWN" && (
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "700",
+                        color: lab.flag === "NORMAL" ? "#10B981" : "#D97706",
+                      }}
+                    >
+                      {lab.flag}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            ))}
+          </>
+        )}
+
+        {/* ── Raw Bilingual OCR Transcript ─────────────────── */}
+        {encounter.rawOcrText && (
+          <>
+            <Text
+              style={[
+                styles.sectionHeading,
+                { color: colors.textPrimary },
+              ]}
+            >
+              Bilingual OCR Transcript
+            </Text>
+            <View
+              style={[
+                styles.medCard,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: colors.textPrimary,
+                  fontSize: 14,
+                  lineHeight: 22,
+                  writingDirection: "auto",
+                }}
+              >
+                {encounter.rawOcrText}
+              </Text>
+            </View>
           </>
         )}
 

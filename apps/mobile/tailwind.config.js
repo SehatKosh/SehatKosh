@@ -1,10 +1,12 @@
+const path = require("path");
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-  presets: [require("@sehatkosh/tailwind-config")],
+  presets: [require("nativewind/preset"), require("@sehatkosh/tailwind-config")],
   content: [
-    "./app/**/*.{ts,tsx}",
-    "./components/**/*.{ts,tsx}",
-    "../../packages/mock-data/src/**/*.{ts,tsx}",
-    "../../packages/types/src/**/*.{ts,tsx}",
+    path.join(__dirname, "app/**/*.{ts,tsx}"),
+    path.join(__dirname, "components/**/*.{ts,tsx}"),
+    path.join(__dirname, "../../packages/mock-data/src/**/*.{ts,tsx}"),
+    path.join(__dirname, "../../packages/types/src/**/*.{ts,tsx}"),
   ],
 };

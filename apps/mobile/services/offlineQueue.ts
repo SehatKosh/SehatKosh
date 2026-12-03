@@ -1,29 +1,47 @@
 /**
  * SehatKosh Mobile — Offline Ingestion Queue & Synchronization Service
  *
- * Facilitates offline-first prescription capture and background synchronization:
+ * Facilitates offline-first prescription/lab capture and background synchronization:
  * 1. Persists un-synced scans to AsyncStorage with status PENDING_OCR_SYNC
  * 2. Monitors network connectivity via NetInfo
- * 3. Automatically triggers vision OCR ingestion to /api/v1/prescriptions/extract
- *    as soon as cellular or Wi-Fi network connectivity is re-established.
+ * 3. Routes queued items through Scribe OCR (:10001) -> MedGemma JSON Structurer
+ *    -> PostgreSQL EMR (POST /encounters) -> S3 Vault (POST /attachments/upload)
+ *    as soon as connectivity is restored.
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { NetInfoState } from "@react-native-community/netinfo";
-import { extractPrescription } from "./apiClient";
+import {
+  DEFAULT_PATIENT_ID,
+  saveEncounter,
+  uploadAttachment,
+} from "./apiClient";
+import {
+  buildNormativeFhirBundle,
+  structureScribeText,
+} from "./ocrStructurer";
+import { convertPdfToJpegPages } from "./pdfToImages";
+import {
+  checkScribeHealth,
+  recognizeImageWithScribe,
+  ScribeOcrError,
+} from "./scribeOcr";
 
 export interface OfflineScanItem {
   id: string;
   localUri: string;
+  fileType?: "image" | "pdf";
+  mimeType?: string;
+  fileName?: string;
   capturedAt: string;
   status: "PENDING_OCR_SYNC" | "SYNCING" | "SYNCED" | "FAILED";
   metadata?: {
     patient_id?: string;
     doctor_name?: string;
     notes?: string;
-    [key: string]: any;
+    [key: string]: unknown;
   };
-  extractionResult?: any;
+  extractionResult?: unknown;
   error?: string;
   attempts?: number;
 }
@@ -56,15 +74,28 @@ export async function saveOfflineQueue(queue: OfflineScanItem[]): Promise<void> 
 }
 
 /**
- * Enqueue a captured prescription image for background synchronization.
+ * Enqueue a captured prescription image or PDF for background synchronization.
  */
 export async function enqueueOfflineDocument(
   localUri: string,
-  metadata?: Record<string, any>
+  metadata?: Record<string, unknown>,
+  options?: {
+    fileType?: "image" | "pdf";
+    mimeType?: string;
+    fileName?: string;
+  }
 ): Promise<OfflineScanItem> {
   const newItem: OfflineScanItem = {
     id: `offline-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     localUri,
+    fileType: options?.fileType ?? "image",
+    mimeType:
+      options?.mimeType ??
+      (options?.fileType === "pdf" ? "application/pdf" : "image/jpeg"),
+    fileName:
+      options?.fileName ??
+      (localUri.split("/").pop() ||
+        (options?.fileType === "pdf" ? "report.pdf" : "scan.jpg")),
     capturedAt: new Date().toISOString(),
     status: "PENDING_OCR_SYNC",
     metadata,
@@ -98,61 +129,166 @@ export async function clearSyncedItems(): Promise<void> {
 }
 
 /**
- * Synchronize a single queued item with the SehatKosh vision extraction API.
+ * Synchronize a single queued item through Scribe OCR -> Structurer -> PostgreSQL + S3.
  */
 export async function syncOfflineItem(
   item: OfflineScanItem
-): Promise<{ success: boolean; data?: any; error?: string }> {
+): Promise<{ success: boolean; data?: unknown; error?: string }> {
   try {
-    // Mark as SYNCING
     const currentQueue = await getOfflineQueue();
-    const updated = currentQueue.map((q) =>
-      q.id === item.id ? { ...q, status: "SYNCING" as const } : q
+    await saveOfflineQueue(
+      currentQueue.map((q) =>
+        q.id === item.id ? { ...q, status: "SYNCING" as const } : q
+      )
     );
-    await saveOfflineQueue(updated);
 
-    // Call vision extraction pipeline
-    const result = await extractPrescription(item.localUri);
+    const health = await checkScribeHealth();
+    if (!health.ready && !health.warmingUp) {
+      throw new Error(health.message);
+    }
 
-    // Mark as SYNCED
+    const isPdf = item.fileType === "pdf";
+    let rawText = "";
+    const requestIds: string[] = [];
+
+    if (isPdf) {
+      const pdfPages = await convertPdfToJpegPages(item.localUri, 5);
+      if (pdfPages.rasterized && pdfPages.pageUris.length > 0) {
+        const pageTexts: string[] = [];
+        for (let i = 0; i < pdfPages.pageUris.length; i++) {
+          const ocr = await recognizeImageWithScribe(pdfPages.pageUris[i]);
+          requestIds.push(ocr.requestId);
+          pageTexts.push(`--- Page ${i + 1} ---\n${ocr.text}`);
+        }
+        rawText = pageTexts.join("\n\n");
+      } else {
+        rawText =
+          typeof item.metadata?.notes === "string" && item.metadata.notes
+            ? item.metadata.notes
+            : "PDF medical report uploaded from offline queue (rasterization pending).";
+      }
+    } else {
+      const ocr = await recognizeImageWithScribe(item.localUri);
+      requestIds.push(ocr.requestId);
+      rawText = ocr.text;
+    }
+
+    const structured = await structureScribeText(rawText);
+    const patientId =
+      (typeof item.metadata?.patient_id === "string" &&
+        item.metadata.patient_id) ||
+      DEFAULT_PATIENT_ID;
+    const todayIso = new Date().toISOString().split("T")[0];
+
+    const fhirBundle = buildNormativeFhirBundle(
+      patientId,
+      structured,
+      rawText,
+      requestIds
+    );
+
+    const savedEncounter = await saveEncounter({
+      patient_id: patientId,
+      physician_name:
+        structured.doctor_name ||
+        (typeof item.metadata?.doctor_name === "string"
+          ? item.metadata.doctor_name
+          : "Attending Physician"),
+      facility_name:
+        structured.facility_or_clinic || "SehatKosh Mobile Intake",
+      encounter_date: structured.visit_date || todayIso,
+      source_type: "PATIENT_MOBILE_OCR",
+      verification_status: "PATIENT_CONFIRMED",
+      encounter_class: "HOME_SCAN",
+      status: "FINALIZED",
+      vitals_snapshot: structured.vitals as unknown as Record<string, unknown>,
+      soap_subjective:
+        structured.chief_complaint_or_diagnosis.join(", ") ||
+        "Offline digitized medical document.",
+      soap_objective:
+        structured.lab_observations.length > 0
+          ? structured.lab_observations
+              .map((l) => `${l.test_name}: ${l.value} ${l.unit ?? ""}`.trim())
+              .join("; ")
+          : rawText.slice(0, 500),
+      soap_assessment: {
+        summary: `Synced from offline queue (${structured.document_type})`,
+        diagnoses: structured.chief_complaint_or_diagnosis,
+      },
+      soap_plan:
+        structured.medications.length > 0
+          ? structured.medications
+              .map((m) =>
+                `${m.name} ${m.strength ?? ""} ${m.dosage_frequency ?? ""} ${
+                  m.duration ?? ""
+                }`.trim()
+              )
+              .join("; ")
+          : structured.clinical_notes || "Reviewed after offline sync.",
+      soap_notes: {
+        subjective: structured.chief_complaint_or_diagnosis.join(", ") || "",
+        objective: rawText,
+        assessment: structured.document_type,
+        plan: structured.clinical_notes || "",
+      },
+      fhir_bundle: fhirBundle,
+    });
+
+    await uploadAttachment({
+      encounterId: savedEncounter.id,
+      fileUri: item.localUri,
+      mimeType: item.mimeType || (isPdf ? "application/pdf" : "image/jpeg"),
+      fileName: item.fileName || (isPdf ? "report.pdf" : "scan.jpg"),
+      modalityCategory: isPdf ? "LAB_REPORT_PDF" : "PRESCRIPTION_IMAGE",
+    });
+
     const finalQueue = await getOfflineQueue();
-    const syncedQueue = finalQueue.map((q) =>
-      q.id === item.id
-        ? {
-            ...q,
-            status: "SYNCED" as const,
-            extractionResult: result,
-            error: undefined,
-          }
-        : q
+    await saveOfflineQueue(
+      finalQueue.map((q) =>
+        q.id === item.id
+          ? {
+              ...q,
+              status: "SYNCED" as const,
+              extractionResult: structured,
+              error: undefined,
+            }
+          : q
+      )
     );
-    await saveOfflineQueue(syncedQueue);
 
-    return { success: true, data: result };
-  } catch (err: any) {
+    return { success: true, data: savedEncounter };
+  } catch (err: unknown) {
+    const message =
+      err instanceof ScribeOcrError || err instanceof Error
+        ? err.message
+        : "Network sync failed";
     console.warn(`[offlineQueue] Failed to sync item ${item.id}:`, err);
 
     const finalQueue = await getOfflineQueue();
-    const failedQueue = finalQueue.map((q) =>
-      q.id === item.id
-        ? {
-            ...q,
-            status: "FAILED" as const,
-            error: err.message || "Network sync failed",
-            attempts: (q.attempts || 0) + 1,
-          }
-        : q
+    await saveOfflineQueue(
+      finalQueue.map((q) =>
+        q.id === item.id
+          ? {
+              ...q,
+              status: "FAILED" as const,
+              error: message,
+              attempts: (q.attempts || 0) + 1,
+            }
+          : q
+      )
     );
-    await saveOfflineQueue(failedQueue);
 
-    return { success: false, error: err.message };
+    return { success: false, error: message };
   }
 }
 
 /**
  * Synchronize all pending items in the offline queue.
  */
-export async function syncAllPendingItems(): Promise<{ total: number; synced: number }> {
+export async function syncAllPendingItems(): Promise<{
+  total: number;
+  synced: number;
+}> {
   const queue = await getOfflineQueue();
   const pending = queue.filter(
     (item) => item.status === "PENDING_OCR_SYNC" || item.status === "FAILED"
@@ -175,10 +311,14 @@ export function startAutoSyncListener(
   onSyncComplete?: (syncedCount: number) => void
 ): () => void {
   const unsubscribe = NetInfo.addEventListener((state: NetInfoState) => {
-    const isOnline = Boolean(state.isConnected && state.isInternetReachable !== false);
+    const isOnline = Boolean(
+      state.isConnected && state.isInternetReachable !== false
+    );
 
     if (isOnline) {
-      console.log("[offlineQueue] Network online detected. Triggering auto-sync...");
+      console.log(
+        "[offlineQueue] Network online detected. Triggering auto-sync..."
+      );
       syncAllPendingItems().then((res) => {
         if (res.synced > 0 && onSyncComplete) {
           onSyncComplete(res.synced);

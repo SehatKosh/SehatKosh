@@ -10,11 +10,9 @@
       "android"
     ],
     "orientation": "portrait",
-    "newArchEnabled": true,
     "android": {
       "package": "com.sehatkosh.app",
       "versionCode": 2,
-      "usesCleartextTraffic": true,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.INTERNET",
@@ -39,6 +37,7 @@
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },
+        "NSLocalNetworkUsageDescription": "SehatKosh connects to local clinical AI and Scribe OCR servers on your campus Wi-Fi or Tailscale network.",
         "NSHealthShareUsageDescription": "SehatKosh reads your daily steps, heart rate, blood oxygen, and sleep to display real-time activity trends and ground clinical AI consultations.",
         "NSHealthUpdateUsageDescription": "SehatKosh synchronizes health telemetry with Apple Health."
       }

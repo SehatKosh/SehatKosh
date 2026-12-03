@@ -1,7 +1,17 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 import { AppState, AppStateStatus } from "react-native";
 import {
-  BASELINE_TELEMETRY,
+  DEFAULT_PATIENT_ID,
+  getPatientEncounters,
+} from "../services/apiClient";
+import type { ClinicalEncounter } from "../services/mockRecords";
+import {
   computeSevenDayBaseline,
   DailyTelemetrySummary,
   fetchLiveTelemetry,
@@ -11,7 +21,6 @@ import {
   setHealthConnectedStatus,
   SevenDayBaseline,
   syncDailySummaryToEmr,
-  UnifiedTelemetrySnapshot,
 } from "../services/telemetryService";
 
 export interface PatientRecord {
@@ -55,16 +64,20 @@ export interface PatientContextType {
   telemetry: PatientTelemetry;
   sevenDayBaseline: SevenDayBaseline;
   dailyRollup: DailyTelemetrySummary[];
+  encounters: ClinicalEncounter[];
+  isRecordsLoading: boolean;
+  recordsError: string | null;
   isHealthConnected: boolean;
   isSyncing: boolean;
   updateTelemetry: (partial: Partial<PatientTelemetry>) => void;
   connectHealth: () => Promise<boolean>;
   disconnectHealth: () => Promise<void>;
   syncTelemetryNow: () => Promise<void>;
+  refreshRecords: () => Promise<void>;
 }
 
 export const UNIFIED_PATIENT: PatientRecord = {
-  id: "patient-ahsan-01",
+  id: DEFAULT_PATIENT_ID,
   fullName: "Muhammad Ahsan",
   greetingName: "Ahsan",
   initials: "MA",
@@ -124,23 +137,49 @@ const PatientContext = createContext<PatientContextType>({
   telemetry: UNIFIED_TELEMETRY,
   sevenDayBaseline: DEFAULT_7D_BASELINE,
   dailyRollup: [],
+  encounters: [],
+  isRecordsLoading: false,
+  recordsError: null,
   isHealthConnected: false,
   isSyncing: false,
   updateTelemetry: () => {},
   connectHealth: async () => false,
   disconnectHealth: async () => {},
   syncTelemetryNow: async () => {},
+  refreshRecords: async () => {},
 });
 
 export function PatientProvider({ children }: { children: React.ReactNode }) {
   const [patient] = useState<PatientRecord>(UNIFIED_PATIENT);
-  const [telemetry, setTelemetry] = useState<PatientTelemetry>(UNIFIED_TELEMETRY);
-  const [sevenDayBaseline, setSevenDayBaseline] = useState<SevenDayBaseline>(DEFAULT_7D_BASELINE);
+  const [telemetry, setTelemetry] =
+    useState<PatientTelemetry>(UNIFIED_TELEMETRY);
+  const [sevenDayBaseline, setSevenDayBaseline] =
+    useState<SevenDayBaseline>(DEFAULT_7D_BASELINE);
   const [dailyRollup, setDailyRollup] = useState<DailyTelemetrySummary[]>([]);
+  const [encounters, setEncounters] = useState<ClinicalEncounter[]>([]);
+  const [isRecordsLoading, setIsRecordsLoading] = useState<boolean>(false);
+  const [recordsError, setRecordsError] = useState<string | null>(null);
   const [isHealthConnected, setIsHealthConnected] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
-  const syncTelemetryNow = async () => {
+  const refreshRecords = useCallback(async () => {
+    setIsRecordsLoading(true);
+    setRecordsError(null);
+    try {
+      const liveList = await getPatientEncounters(DEFAULT_PATIENT_ID);
+      setEncounters(liveList);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Unable to load clinical records from PostgreSQL.";
+      setRecordsError(msg);
+    } finally {
+      setIsRecordsLoading(false);
+    }
+  }, []);
+
+  const syncTelemetryNow = useCallback(async () => {
     setIsSyncing(true);
     try {
       const snap = await fetchLiveTelemetry();
@@ -175,7 +214,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsSyncing(false);
     }
-  };
+  }, [patient.id]);
 
   const connectHealth = async (): Promise<boolean> => {
     setIsSyncing(true);
@@ -208,12 +247,13 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
       if (mounted) {
         setIsHealthConnected(connected);
         syncTelemetryNow();
+        refreshRecords();
       }
     })();
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [syncTelemetryNow, refreshRecords]);
 
   // Foreground Auto-Sync (When returning from Samsung Health or Health Connect)
   useEffect(() => {
@@ -227,7 +267,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
     return () => {
       sub.remove();
     };
-  }, []);
+  }, [syncTelemetryNow]);
 
   return (
     <PatientContext.Provider
@@ -236,12 +276,16 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         telemetry,
         sevenDayBaseline,
         dailyRollup,
+        encounters,
+        isRecordsLoading,
+        recordsError,
         isHealthConnected,
         isSyncing,
         updateTelemetry,
         connectHealth,
         disconnectHealth,
         syncTelemetryNow,
+        refreshRecords,
       }}
     >
       {children}

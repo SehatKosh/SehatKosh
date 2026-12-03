@@ -33,4 +33,3 @@ coverage/
 apps/mobile/.env
 *.apk
 build/
-config.bat

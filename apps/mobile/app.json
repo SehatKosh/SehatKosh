@@ -10,11 +10,9 @@
       "android"
     ],
     "orientation": "portrait",
-    "newArchEnabled": true,
     "android": {
       "package": "com.sehatkosh.app",
       "versionCode": 2,
-      "usesCleartextTraffic": true,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.INTERNET",

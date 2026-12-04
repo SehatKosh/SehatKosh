@@ -3,7 +3,7 @@
     "name": "SehatKosh",
     "slug": "sehatkosh",
     "scheme": "sehatkosh",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "userInterfaceStyle": "automatic",
     "platforms": [
       "ios",
@@ -13,7 +13,7 @@
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.sehatkosh.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",

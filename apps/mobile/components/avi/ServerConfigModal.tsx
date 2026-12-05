@@ -20,6 +20,13 @@ import {
 } from "lucide-react-native";
 import { useTheme } from "../../context/ThemeContext";
 import {
+  BackendHealthResult,
+  checkBackendHealth,
+  getApiBaseUrl,
+  resetApiBaseUrl,
+  setApiBaseUrl,
+} from "../../services/apiClient";
+import {
   AviHealthResponse,
   checkAviHealth,
   getAviBaseUrl,
@@ -50,6 +57,7 @@ export function ServerConfigModal({
   const [aviUrl, setAviUrl] = useState("");
   const [scribeUrl, setScribeUrl] = useState("");
   const [scribeKey, setScribeKey] = useState("");
+  const [apiUrl, setApiUrl] = useState("");
 
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,21 +66,26 @@ export function ServerConfigModal({
   );
   const [scribeTestResult, setScribeTestResult] =
     useState<ScribeHealthResult | null>(null);
+  const [apiTestResult, setApiTestResult] =
+    useState<BackendHealthResult | null>(null);
 
   useEffect(() => {
     if (!visible) return;
     let active = true;
     (async () => {
-      const [currentAvi, currentScribe] = await Promise.all([
+      const [currentAvi, currentScribe, currentApi] = await Promise.all([
         getAviBaseUrl(),
         getScribeConfig(),
+        getApiBaseUrl(),
       ]);
       if (!active) return;
       setAviUrl(currentAvi);
       setScribeUrl(currentScribe.baseUrl);
       setScribeKey(currentScribe.apiKey);
+      setApiUrl(currentApi);
       setAviTestResult(null);
       setScribeTestResult(null);
+      setApiTestResult(null);
     })();
     return () => {
       active = false;
@@ -83,8 +96,9 @@ export function ServerConfigModal({
     setTesting(true);
     setAviTestResult(null);
     setScribeTestResult(null);
+    setApiTestResult(null);
     try {
-      const [aviRes, scribeRes] = await Promise.all([
+      const [aviRes, scribeRes, apiRes] = await Promise.all([
         aviUrl.trim()
           ? checkAviHealth(aviUrl.trim())
           : Promise.resolve<AviHealthResponse>({
@@ -98,9 +112,16 @@ export function ServerConfigModal({
               warmingUp: false,
               message: "Scribe URL not specified",
             }),
+        apiUrl.trim()
+          ? checkBackendHealth(apiUrl.trim())
+          : Promise.resolve<BackendHealthResult>({
+              ready: false,
+              message: "Backend API URL not specified",
+            }),
       ]);
       setAviTestResult(aviRes);
       setScribeTestResult(scribeRes);
+      setApiTestResult(apiRes);
     } finally {
       setTesting(false);
     }
@@ -114,6 +135,7 @@ export function ServerConfigModal({
         scribeUrl.trim()
           ? setScribeConfig(scribeUrl, scribeKey)
           : Promise.resolve(),
+        apiUrl.trim() ? setApiBaseUrl(apiUrl) : Promise.resolve(),
       ]);
       onClose();
       onSaved?.();
@@ -125,13 +147,15 @@ export function ServerConfigModal({
   const handleReset = async () => {
     setSaving(true);
     try {
-      const [defAvi, defScribe] = await Promise.all([
+      const [defAvi, defScribe, defApi] = await Promise.all([
         resetAviBaseUrl(),
         resetScribeConfig(),
+        resetApiBaseUrl(),
       ]);
       setAviUrl(defAvi);
       setScribeUrl(defScribe.baseUrl);
       setScribeKey(defScribe.apiKey);
+      setApiUrl(defApi);
       onClose();
       onSaved?.();
     } finally {
@@ -277,9 +301,55 @@ export function ServerConfigModal({
                   />
                 </View>
 
+                {/* Backend EMR API URL */}
+                <View style={styles.inputGroup}>
+                  <Text
+                    style={[styles.inputLabel, { color: colors.textSecondary }]}
+                  >
+                    Backend EMR API URL (:8000)
+                  </Text>
+                  <TextInput
+                    value={apiUrl}
+                    onChangeText={setApiUrl}
+                    placeholder="http://172.17.170.87:8000/api/v1"
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      styles.endpointInput,
+                      {
+                        backgroundColor: isDark ? "#0A0D14" : "#FFFFFF",
+                        borderColor: colors.border,
+                        color: colors.textPrimary,
+                      },
+                    ]}
+                  />
+                </View>
+
                 {/* Test Results */}
-                {(aviTestResult || scribeTestResult) && (
+                {(aviTestResult || scribeTestResult || apiTestResult) && (
                   <View style={styles.resultsStack}>
+                    {apiTestResult && (
+                      <View
+                        style={[
+                          styles.testBanner,
+                          apiTestResult.ready
+                            ? styles.testSuccess
+                            : styles.testFail,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.testBannerText,
+                            {
+                              color: apiTestResult.ready ? "#10B981" : "#EF4444",
+                            },
+                          ]}
+                        >
+                          Backend EMR: {apiTestResult.message}
+                        </Text>
+                      </View>
+                    )}
                     {aviTestResult && (
                       <View
                         style={[

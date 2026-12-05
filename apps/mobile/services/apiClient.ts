@@ -1,3 +1,5 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as FileSystem from "expo-file-system/legacy";
 import type {
   MedicationRequest,
   VitalSignObservation,
@@ -11,9 +13,99 @@ import {
   registerLiveEncounters,
 } from "./mockRecords";
 
-const BASE_URL = (
-  process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000/api/v1"
-).replace(/\/+$/, "");
+export const API_URL_STORAGE_KEY = "@sehatkosh/api_server_url";
+
+function resolveDefaultApiUrl(): string {
+  const configured = (process.env.EXPO_PUBLIC_API_URL || "").trim();
+  const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u);
+
+  if (configured && !isLocal(configured)) {
+    return configured.replace(/\/+$/, "");
+  }
+
+  const peerUrl = (
+    process.env.EXPO_PUBLIC_SCRIBE_URL ||
+    process.env.EXPO_PUBLIC_AVI_URL ||
+    ""
+  ).trim();
+  const hostMatch = peerUrl.match(/^https?:\/\/([^:/]+)/i);
+  if (hostMatch && hostMatch[1] && !/^(localhost|127\.0\.0\.1)$/i.test(hostMatch[1])) {
+    return `http://${hostMatch[1]}:8000/api/v1`;
+  }
+
+  return (configured || "http://localhost:8000/api/v1").replace(/\/+$/, "");
+}
+
+export const DEFAULT_API_URL = resolveDefaultApiUrl();
+
+function normalizeApiBaseUrl(rawUrl: string): string {
+  let url = rawUrl.trim();
+  if (!url) return DEFAULT_API_URL;
+  if (!/^https?:\/\//i.test(url)) {
+    url = `http://${url}`;
+  }
+  url = url.replace(/\/+$/, "");
+  if (!/\/api\/v1$/i.test(url)) {
+    url = `${url}/api/v1`;
+  }
+  return url;
+}
+
+export async function getApiBaseUrl(): Promise<string> {
+  try {
+    const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
+    if (saved && saved.trim()) {
+      return normalizeApiBaseUrl(saved);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_API_URL;
+}
+
+export async function setApiBaseUrl(url: string): Promise<string> {
+  const normalized = normalizeApiBaseUrl(url);
+  await AsyncStorage.setItem(API_URL_STORAGE_KEY, normalized);
+  return normalized;
+}
+
+export async function resetApiBaseUrl(): Promise<string> {
+  await AsyncStorage.removeItem(API_URL_STORAGE_KEY);
+  return DEFAULT_API_URL;
+}
+
+export interface BackendHealthResult {
+  ready: boolean;
+  message: string;
+  latencyMs?: number;
+}
+
+export async function checkBackendHealth(
+  overrideUrl?: string
+): Promise<BackendHealthResult> {
+  const baseUrl = overrideUrl
+    ? normalizeApiBaseUrl(overrideUrl)
+    : await getApiBaseUrl();
+  const rootUrl = baseUrl.replace(/\/api\/v1$/i, "");
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const res = await fetch(`${rootUrl}/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    const latencyMs = Date.now() - started;
+    if (res.ok) {
+      return { ready: true, message: `Connected (${latencyMs}ms)`, latencyMs };
+    }
+    return { ready: false, message: `HTTP ${res.status}`, latencyMs };
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    return {
+      ready: false,
+      message: (err as Error)?.message || "Unreachable",
+    };
+  }
+}
 
 export const DEFAULT_PATIENT_ID =
   process.env.EXPO_PUBLIC_DEFAULT_PATIENT_ID ||
@@ -300,7 +392,8 @@ export function mapEncounterToClinicalEncounter(
 // ─── API Functions ────────────────────────────────────────────────────────────
 
 export const getMedications = async (): Promise<MedicationRequest[]> => {
-  const response = await fetch(`${BASE_URL}/prescriptions`);
+  const baseUrl = await getApiBaseUrl();
+  const response = await fetch(`${baseUrl}/prescriptions`);
   if (!response.ok) {
     throw new ApiError(
       `Failed to fetch prescriptions (HTTP ${response.status})`,
@@ -311,7 +404,8 @@ export const getMedications = async (): Promise<MedicationRequest[]> => {
 };
 
 export const getVitals = async (): Promise<VitalSignObservation[]> => {
-  const response = await fetch(`${BASE_URL}/vitals`);
+  const baseUrl = await getApiBaseUrl();
+  const response = await fetch(`${baseUrl}/vitals`);
   if (!response.ok) {
     throw new ApiError(
       `Failed to fetch vitals (HTTP ${response.status})`,
@@ -327,11 +421,12 @@ export const getVitals = async (): Promise<VitalSignObservation[]> => {
 export const saveEncounter = async (
   payload: CreateEncounterPayload
 ): Promise<EncounterResponse> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 20_000);
 
   try {
-    const response = await fetch(`${BASE_URL}/encounters`, {
+    const response = await fetch(`${baseUrl}/encounters`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -378,6 +473,18 @@ export const saveEncounter = async (
   }
 };
 
+async function ensureLocalFileUri(uri: string, fileName: string): Promise<string> {
+  if (/^file:\/\//i.test(uri)) return uri;
+  if (uri.startsWith("/")) return `file://${uri}`;
+  if (/^content:\/\//i.test(uri) && FileSystem.cacheDirectory) {
+    const ext = fileName.includes(".") ? fileName.split(".").pop() : "jpg";
+    const target = `${FileSystem.cacheDirectory}attach-${Date.now()}.${ext}`;
+    await FileSystem.copyAsync({ from: uri, to: target });
+    return target;
+  }
+  return uri;
+}
+
 /**
  * Uploads the original prescription photo or PDF document to POST /api/v1/attachments/upload.
  */
@@ -388,42 +495,52 @@ export const uploadAttachment = async (params: {
   fileName: string;
   modalityCategory: "PRESCRIPTION_IMAGE" | "LAB_REPORT_PDF";
 }): Promise<AttachmentUploadResponse> => {
-  const formData = new FormData();
-  formData.append("encounter_id", params.encounterId);
-  formData.append("modality_category", params.modalityCategory);
-  formData.append("file", {
-    uri: params.fileUri,
-    name: params.fileName,
-    type: params.mimeType,
-  } as unknown as Blob);
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30_000);
+  const baseUrl = await getApiBaseUrl();
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    const response = await fetch(`${BASE_URL}/attachments/upload`, {
-      method: "POST",
-      body: formData,
-      signal: controller.signal,
+    const localUri = await ensureLocalFileUri(params.fileUri, params.fileName);
+    const uploadPromise = FileSystem.uploadAsync(
+      `${baseUrl}/attachments/upload`,
+      localUri,
+      {
+        httpMethod: "POST",
+        uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+        fieldName: "file",
+        mimeType: params.mimeType,
+        parameters: {
+          encounter_id: params.encounterId,
+          modality_category: params.modalityCategory,
+        },
+      }
+    );
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error("Network Timeout: Attachment upload timed out.");
+        err.name = "AbortError";
+        reject(err);
+      }, 30_000);
     });
 
-    clearTimeout(timeoutId);
+    const response = await Promise.race([uploadPromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
 
-    if (!response.ok) {
+    const ok = response.status >= 200 && response.status < 300;
+    if (!ok) {
       let errorDetail = `Attachment upload failed (HTTP ${response.status})`;
       try {
-        const errJson = await response.json();
+        const errJson = JSON.parse(response.body) as { detail?: string };
         errorDetail = errJson.detail || errorDetail;
       } catch {
-        const text = await response.text().catch(() => "");
-        if (text) errorDetail = text;
+        if (response.body) errorDetail = response.body;
       }
       throw new ApiError(errorDetail, response.status, errorDetail);
     }
 
-    return (await response.json()) as AttachmentUploadResponse;
+    return JSON.parse(response.body) as AttachmentUploadResponse;
   } catch (err: unknown) {
-    clearTimeout(timeoutId);
+    if (timer) clearTimeout(timer);
     if (err instanceof ApiError) throw err;
     if ((err as Error)?.name === "AbortError") {
       throw new ApiError(
@@ -445,11 +562,12 @@ export const uploadAttachment = async (params: {
 export const getPatientEncounters = async (
   patientId: string = DEFAULT_PATIENT_ID
 ): Promise<ClinicalEncounter[]> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
 
   try {
-    const response = await fetch(`${BASE_URL}/encounters/patient/${patientId}`, {
+    const response = await fetch(`${baseUrl}/encounters/patient/${patientId}`, {
       headers: {
         "X-Patient-Id": patientId,
       },
@@ -498,11 +616,12 @@ export const getEncounterDetails = async (
   encounterId: string,
   patientId: string = DEFAULT_PATIENT_ID
 ): Promise<ClinicalEncounter> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
 
   try {
-    const response = await fetch(`${BASE_URL}/encounters/${encounterId}`, {
+    const response = await fetch(`${baseUrl}/encounters/${encounterId}`, {
       headers: {
         "X-Patient-Id": patientId,
       },
@@ -565,10 +684,11 @@ export interface TelemetrySummaryApiResponse {
 export const upsertDailyTelemetry = async (
   payload: DailyTelemetryUpsertPayload
 ): Promise<void> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(`${BASE_URL}/telemetry/daily`, {
+    const response = await fetch(`${baseUrl}/telemetry/daily`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -592,10 +712,11 @@ export const getTelemetrySummary = async (
   patientId: string = DEFAULT_PATIENT_ID,
   days = 7
 ): Promise<TelemetrySummaryApiResponse> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(`${BASE_URL}/telemetry/${patientId}/summary?days=${days}`, {
+    const response = await fetch(`${baseUrl}/telemetry/${patientId}/summary?days=${days}`, {
       headers: { "X-Patient-Id": patientId },
       signal: controller.signal,
     });

@@ -39,6 +39,15 @@ import { ThinkingIndicator } from "../../components/avi/ThinkingIndicator";
 import { AviHeroEmblem } from "../../components/avi/AviHeroEmblem";
 import { AviHeaderControls } from "../../components/avi/AviHeaderControls";
 import { AviBottomDock } from "../../components/avi/AviBottomDock";
+import {
+  ChatSession,
+  loadActiveSessionId,
+  loadSessions,
+  newSessionId,
+  saveActiveSessionId,
+  saveSessions,
+  upsertSession,
+} from "../../services/chatSessions";
 
 const AnimatedView = Animated.View as any;
 
@@ -63,6 +72,40 @@ export default function ChatScreen() {
   const inputRef = useRef(initialQuery || "");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [selectedImage, setSelectedImage] = useState<PreparedImage | null>(null);
+
+  // ── Local Multi-Conversation Sessions (AsyncStorage) ──────────────────────
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const sessionsLoadedRef = useRef(false);
+  /** Messages array last written to (or read from) storage; skips no-op saves. */
+  const lastPersistedRef = useRef<ChatMessage[] | null>(null);
+
+  const setActive = useCallback((id: string | null) => {
+    activeSessionIdRef.current = id;
+    setActiveSessionId(id);
+    saveActiveSessionId(id);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const [stored, activeId] = await Promise.all([loadSessions(), loadActiveSessionId()]);
+      if (!mounted) return;
+      setSessions(stored);
+      const active = stored.find((s) => s.id === activeId);
+      if (active) {
+        activeSessionIdRef.current = active.id;
+        setActiveSessionId(active.id);
+        lastPersistedRef.current = active.messages;
+        setMessages((prev) => (prev.length === 0 ? active.messages : prev));
+      }
+      sessionsLoadedRef.current = true;
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialQuery && typeof initialQuery === "string") {
@@ -113,6 +156,24 @@ export default function ChatScreen() {
   >("queued");
   const [requestStartTime, setRequestStartTime] = useState<number | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Persist the active conversation whenever a turn settles.
+  useEffect(() => {
+    if (!sessionsLoadedRef.current || isStreaming || messages.length === 0) return;
+    if (messages === lastPersistedRef.current) return;
+    lastPersistedRef.current = messages;
+    let id = activeSessionIdRef.current;
+    if (!id) {
+      id = newSessionId();
+      setActive(id);
+    }
+    const sessionId = id;
+    setSessions((prev) => {
+      const next = upsertSession(prev, sessionId, messages);
+      saveSessions(next);
+      return next;
+    });
+  }, [messages, isStreaming, setActive]);
 
   const lastFailedQueryRef = useRef<{
     prompt: string;
@@ -427,27 +488,56 @@ export default function ChatScreen() {
     [handleSend, refreshHealth]
   );
 
-  const handleNewChat = () => {
-    handleStopGeneration();
-    setMessages([]);
+  const resetComposer = () => {
     setSelectedImage(null);
     inputRef.current = "";
     setInput("");
+    lastFailedQueryRef.current = null;
   };
 
-  const handleClearHistory = () => {
-    Alert.alert(
-      "Clear Conversation",
-      "Reset dialogue and remove all chat history?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Clear",
-          style: "destructive",
-          onPress: handleNewChat,
-        },
-      ]
-    );
+  /** Save whatever is on screen (e.g. a half-streamed reply) before switching. */
+  const flushActiveSession = () => {
+    const id = activeSessionIdRef.current;
+    if (!id || messages.length === 0 || !isStreaming) return;
+    setSessions((prev) => {
+      const next = upsertSession(prev, id, messages);
+      saveSessions(next);
+      return next;
+    });
+  };
+
+  const handleNewChat = () => {
+    flushActiveSession();
+    handleStopGeneration();
+    setActive(null);
+    setMessages([]);
+    resetComposer();
+  };
+
+  const handleSelectSession = (id: string) => {
+    if (id === activeSessionIdRef.current) return;
+    const session = sessions.find((s) => s.id === id);
+    if (!session) return;
+    flushActiveSession();
+    handleStopGeneration();
+    setActive(id);
+    lastPersistedRef.current = session.messages;
+    setMessages(session.messages);
+    resetComposer();
+  };
+
+  const handleDeleteSession = (id: string) => {
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      saveSessions(next);
+      return next;
+    });
+    if (id === activeSessionIdRef.current) {
+      handleStopGeneration();
+      setActive(null);
+      setMessages([]);
+      resetComposer();
+    }
   };
 
   const handleTextChange = (text: string) => {
@@ -494,13 +584,16 @@ export default function ChatScreen() {
         }
       }}
     >
-      {/* ── 1. Clean 2-Element Header: Left Menu, Center Status, Right EMPTY ── */}
+      {/* ── 1. Header: Chats drawer · Status · New chat ── */}
       <AviHeaderControls
         health={health}
         onRefreshHealth={refreshHealth}
         isCheckingHealth={isCheckingHealth}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
         onNewChat={handleNewChat}
-        onClearHistory={handleClearHistory}
+        onSelectSession={handleSelectSession}
+        onDeleteSession={handleDeleteSession}
       />
 
       {/* ── 2. Chat Feed & Floating Dock in KeyboardAvoidingView ──────────── */}

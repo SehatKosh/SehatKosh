@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { router } from "expo-router";
-import { ChevronRight, Mic, ScanLine, X } from "lucide-react-native";
+import { ChevronRight, ScanLine, X } from "lucide-react-native";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -81,7 +81,7 @@ export default function DoctorSessionScreen() {
 
         {/* ── Step Label ──────────────────────────────────── */}
         <Text style={styles.stepLabel}>
-          Step 1 of 2 · Consultation Intake
+          Step 1 of 2
         </Text>
         <Text
           style={[
@@ -164,7 +164,7 @@ export default function DoctorSessionScreen() {
             onChangeText={setNotes}
             multiline
             textAlignVertical="top"
-            placeholder="Tell us symptoms, diagnosis, and advice in plain words..."
+            placeholder="Symptoms, diagnosis, advice"
             placeholderTextColor={colors.textMuted}
             style={[
               styles.notesInput,
@@ -175,25 +175,6 @@ export default function DoctorSessionScreen() {
               },
             ]}
           />
-          <TouchableOpacity
-            activeOpacity={0.7}
-            style={[
-              styles.voiceBtn,
-              {
-                backgroundColor: isDark
-                  ? "rgba(56, 189, 248, 0.1)"
-                  : "#F0F9FF",
-                borderColor: isDark
-                  ? "rgba(56, 189, 248, 0.3)"
-                  : "#BAE6FD",
-              },
-            ]}
-          >
-            <Mic size={18} color="#0284C7" />
-            <Text style={styles.voiceBtnText}>
-              Hold to record consultation notes
-            </Text>
-          </TouchableOpacity>
         </View>
       </ScrollView>
 
@@ -236,7 +217,7 @@ export default function DoctorSessionScreen() {
               },
             ]}
           >
-            Proceed to Attach Prescription
+            Next: Add Prescription
           </Text>
           <ChevronRight
             size={18}
@@ -262,7 +243,7 @@ export default function DoctorSessionScreen() {
               { color: colors.textSecondary },
             ]}
           >
-            Save consultation without document
+            Save without prescription
           </Text>
         </TouchableOpacity>
       </View>
@@ -357,21 +338,6 @@ const styles = StyleSheet.create({
     padding: 14,
     fontSize: 14,
     lineHeight: 20,
-  },
-  voiceBtn: {
-    marginTop: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingVertical: 12,
-  },
-  voiceBtnText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#0284C7",
   },
   bottomBar: {
     position: "absolute",

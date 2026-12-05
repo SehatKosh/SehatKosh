@@ -1,23 +1,23 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   ActivityIndicator,
   Modal,
   Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   View,
-  ScrollView,
 } from "react-native";
 import {
-  Activity,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Info,
   RefreshCw,
   Settings,
-  ShieldCheck,
   Watch,
   X,
 } from "lucide-react-native";
@@ -36,8 +36,15 @@ interface TelemetrySyncModalProps {
 
 export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps) {
   const { colors, isDark } = useTheme();
-  const { telemetry, isHealthConnected, isSyncing, connectHealth, syncTelemetryNow } =
-    usePatient();
+  const {
+    telemetry,
+    isHealthConnected,
+    isSyncing,
+    connectHealth,
+    disconnectHealth,
+    syncTelemetryNow,
+  } = usePatient();
+  const [showSetupHelp, setShowSetupHelp] = useState(false);
 
   const handleSyncPress = async () => {
     if (!isHealthConnected) {
@@ -57,18 +64,17 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
       animationType="fade"
       onRequestClose={onClose}
     >
-      <TouchableWithoutFeedback onPress={onClose}>
-        <View style={styles.backdrop}>
-          <TouchableWithoutFeedback onPress={() => {}}>
-            <View
-              style={[
-                styles.sheetContainer,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "#CBD5E1",
-                },
-              ]}
-            >
+      <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View
+          style={[
+            styles.sheetContainer,
+            {
+              backgroundColor: colors.surface,
+              borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "#CBD5E1",
+            },
+          ]}
+        >
               {/* Header */}
               <View style={styles.headerRow}>
                 <View style={styles.headerLeft}>
@@ -107,7 +113,9 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
 
               <ScrollView
                 style={styles.scrollArea}
-                showsVerticalScrollIndicator={false}
+                showsVerticalScrollIndicator={true}
+                bounces={true}
+                nestedScrollEnabled={true}
                 contentContainerStyle={styles.scrollContent}
               >
                 {/* Status Banner */}
@@ -138,7 +146,7 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
                   </Text>
                 </View>
 
-                {/* Expo Go Notice (when testing in Expo Go) */}
+                {/* Compact Expo Go Notice */}
                 {inExpoGo && (
                   <View
                     style={[
@@ -153,19 +161,18 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
                       },
                     ]}
                   >
-                    <Info size={16} color="#F59E0B" style={{ marginTop: 2 }} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.expoNoticeTitle, { color: isDark ? "#FBBF24" : "#D97706" }]}>
-                        Running in Expo Go Sandbox
+                    <Info size={15} color="#F59E0B" style={{ marginTop: 1 }} />
+                    <Text style={[styles.expoNoticeText, { color: colors.textSecondary, flex: 1 }]}>
+                      <Text style={{ fontWeight: "700", color: isDark ? "#FBBF24" : "#D97706" }}>
+                        Expo Go Mode:{" "}
                       </Text>
-                      <Text style={[styles.expoNoticeText, { color: colors.textSecondary }]}>
-                        Apple blocks native HealthKit entitlements inside the generic Expo Go app. To read physical watch data in real-time, build a development client (npx expo run:ios) or standalone app. Displaying verified simulated telemetry.
-                      </Text>
-                    </View>
+                      Native watch sensors require a dev build (
+                      {Platform.OS === "ios" ? "npx expo run:ios" : "npx expo run:android"}).
+                    </Text>
                   </View>
                 )}
 
-                {/* Detailed Step-by-Step Instructions */}
+                {/* Collapsible Setup Help Accordion */}
                 <View
                   style={[
                     styles.instructionBox,
@@ -179,92 +186,52 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
                     },
                   ]}
                 >
-                  <Text style={[styles.instructionTitle, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
-                    {Platform.OS === "ios"
-                      ? "How to Sync Any Smartwatch on iPhone"
-                      : "How to Sync Any Smartwatch on Android"}
-                  </Text>
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={() => setShowSetupHelp((v) => !v)}
+                    style={styles.accordionHeader}
+                  >
+                    <Text style={[styles.instructionTitle, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
+                      Setup Help ({platformName})
+                    </Text>
+                    {showSetupHelp ? (
+                      <ChevronUp size={18} color={isDark ? "#38BDF8" : "#0284C7"} />
+                    ) : (
+                      <ChevronDown size={18} color={isDark ? "#38BDF8" : "#0284C7"} />
+                    )}
+                  </TouchableOpacity>
 
-                  {Platform.OS === "ios" ? (
+                  {showSetupHelp && (
                     <View style={styles.stepsList}>
-                      {/* Step 1 */}
-                      <View style={styles.stepItem}>
-                        <Text style={[styles.stepNumber, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
-                          1
-                        </Text>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.stepHeading, { color: colors.textPrimary }]}>
-                            Link your Watch to Apple Health
+                      {Platform.OS === "ios" ? (
+                        <>
+                          <Text style={[styles.stepText, { color: colors.textSecondary }]}>
+                            <Text style={{ fontWeight: "700", color: colors.textPrimary }}>1. </Text>
+                            Link your watch app (Apple Watch, Samsung Health, Fitbit) to{" "}
+                            <Text style={{ fontWeight: "600" }}>Apple Health</Text>.
                           </Text>
                           <Text style={[styles.stepText, { color: colors.textSecondary }]}>
-                            • <Text style={{ fontWeight: "700" }}>Samsung Galaxy Watch</Text> (Active 2, etc.): Open the <Text style={{ fontWeight: "600" }}>Samsung Health</Text> app on your iPhone → Settings (gear icon) → <Text style={{ fontWeight: "600" }}>Apple Health</Text> → Tap <Text style={{ fontWeight: "700", color: "#10B981" }}>Turn On All</Text>.{"\n"}
-                            • <Text style={{ fontWeight: "700" }}>Apple Watch</Text>: Vitals sync to Apple Health automatically.{"\n"}
-                            • <Text style={{ fontWeight: "700" }}>Fitbit / Garmin / Others</Text>: In their companion app → Settings → Connected Apps → Apple Health → Enable all.
-                          </Text>
-                        </View>
-                      </View>
-
-                      {/* Step 2 */}
-                      <View style={styles.stepItem}>
-                        <Text style={[styles.stepNumber, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
-                          2
-                        </Text>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.stepHeading, { color: colors.textPrimary }]}>
-                            Allow SehatKosh in Apple Health
+                            <Text style={{ fontWeight: "700", color: colors.textPrimary }}>2. </Text>
+                            iPhone <Text style={{ fontWeight: "600" }}>Settings → Health → Data Access</Text> → enable all categories for SehatKosh.
                           </Text>
                           <Text style={[styles.stepText, { color: colors.textSecondary }]}>
-                            Open iPhone <Text style={{ fontWeight: "600" }}>Settings</Text> → <Text style={{ fontWeight: "600" }}>Health</Text> → <Text style={{ fontWeight: "600" }}>Data Access & Devices</Text> → tap <Text style={{ fontWeight: "600" }}>SehatKosh</Text> → Tap <Text style={{ fontWeight: "700", color: "#10B981" }}>Turn All Categories On</Text> (Steps, Heart Rate, Active Calories, Sleep).
+                            <Text style={{ fontWeight: "700", color: colors.textPrimary }}>3. </Text>
+                            Open the built-in <Text style={{ fontWeight: "600" }}>Health</Text> app once so today&apos;s data is initialized.
                           </Text>
-                        </View>
-                      </View>
-
-                      {/* Step 3 */}
-                      <View style={styles.stepItem}>
-                        <Text style={[styles.stepNumber, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
-                          3
-                        </Text>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.stepHeading, { color: colors.textPrimary }]}>
-                            Ensure Apple Health is Active
+                        </>
+                      ) : (
+                        <>
+                          <Text style={[styles.stepText, { color: colors.textSecondary }]}>
+                            <Text style={{ fontWeight: "700", color: colors.textPrimary }}>1. </Text>
+                            Link your watch companion app (Samsung Health, Fitbit, etc.) to{" "}
+                            <Text style={{ fontWeight: "600" }}>Health Connect</Text>.
                           </Text>
                           <Text style={[styles.stepText, { color: colors.textSecondary }]}>
-                            Open the built-in <Text style={{ fontWeight: "600" }}>Health app</Text> (white icon with a pink heart) on your iPhone once to ensure your profile is initialized.
+                            <Text style={{ fontWeight: "700", color: colors.textPrimary }}>2. </Text>
+                            Open <Text style={{ fontWeight: "600" }}>Health Connect → App permissions → SehatKosh</Text> and allow all categories.
                           </Text>
-                        </View>
-                      </View>
-                    </View>
-                  ) : (
-                    <View style={styles.stepsList}>
-                      {/* Android Step 1 */}
-                      <View style={styles.stepItem}>
-                        <Text style={[styles.stepNumber, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
-                          1
-                        </Text>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.stepHeading, { color: colors.textPrimary }]}>
-                            Link Watch to Health Connect
-                          </Text>
-                          <Text style={[styles.stepText, { color: colors.textSecondary }]}>
-                            In <Text style={{ fontWeight: "600" }}>Samsung Health</Text> (or your watch companion app) → tap Settings → <Text style={{ fontWeight: "600" }}>Health Connect</Text> → Turn On All Permissions.
-                          </Text>
-                        </View>
-                      </View>
-
-                      {/* Android Step 2 */}
-                      <View style={styles.stepItem}>
-                        <Text style={[styles.stepNumber, { color: isDark ? "#38BDF8" : "#0284C7" }]}>
-                          2
-                        </Text>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.stepHeading, { color: colors.textPrimary }]}>
-                            Allow SehatKosh in Health Connect
-                          </Text>
-                          <Text style={[styles.stepText, { color: colors.textSecondary }]}>
-                            In the <Text style={{ fontWeight: "600" }}>Health Connect</Text> app → App permissions → <Text style={{ fontWeight: "600" }}>SehatKosh</Text> → Allow all categories.
-                          </Text>
-                        </View>
-                      </View>
+                        </>
+                      )}
                     </View>
                   )}
                 </View>
@@ -331,12 +298,27 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
                       </Text>
                     </TouchableOpacity>
                   )}
+                  {isHealthConnected && (
+                    <TouchableOpacity
+                      activeOpacity={0.7}
+                      onPress={disconnectHealth}
+                      style={[
+                        styles.settingsBtn,
+                        {
+                          backgroundColor: "transparent",
+                          borderColor: "rgba(239, 68, 68, 0.35)",
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.settingsBtnText, { color: "#EF4444" }]}>
+                        Disconnect Telemetry Source
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               </ScrollView>
-            </View>
-          </TouchableWithoutFeedback>
         </View>
-      </TouchableWithoutFeedback>
+      </View>
     </Modal>
   );
 }
@@ -441,10 +423,15 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   instructionBox: {
-    padding: 16,
-    borderRadius: 18,
+    padding: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    gap: 12,
+    gap: 10,
+  },
+  accordionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   instructionTitle: {
     fontSize: 14,

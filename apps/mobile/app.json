@@ -3,16 +3,22 @@
     "name": "SehatKosh",
     "slug": "sehatkosh",
     "scheme": "sehatkosh",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "userInterfaceStyle": "automatic",
     "platforms": [
       "ios",
       "android"
     ],
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "android": {
       "package": "com.sehatkosh.app",
-      "versionCode": 2,
+      "versionCode": 3,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png",
+        "backgroundColor": "#FFFFFF"
+      },
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.INTERNET",
@@ -23,6 +29,7 @@
         "android.permission.ACTIVITY_RECOGNITION",
         "android.permission.health.READ_STEPS",
         "android.permission.health.READ_HEART_RATE",
+        "android.permission.health.READ_RESTING_HEART_RATE",
         "android.permission.health.READ_OXYGEN_SATURATION",
         "android.permission.health.READ_DISTANCE",
         "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
@@ -33,6 +40,11 @@
     },
     "ios": {
       "bundleIdentifier": "com.sehatkosh.app",
+      "icon": {
+        "light": "./assets/icon.png",
+        "dark": "./assets/icon-dark.png",
+        "tinted": "./assets/icon-tinted.png"
+      },
       "infoPlist": {
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true

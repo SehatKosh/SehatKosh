@@ -45,7 +45,7 @@ const AnimatedView = Animated.View as any;
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, telemetry, sevenDayBaseline, encounters } = usePatient();
+  const { patient, telemetry, sevenDayBaseline, encounters, telemetryShareSummary } = usePatient();
   const { initialQuery } = useLocalSearchParams<{ initialQuery?: string }>();
 
   const listRef = useRef<FlatList>(null);
@@ -301,6 +301,7 @@ export default function ChatScreen() {
           (m) => `${m.name} ${m.dosage} (${m.frequency})`
         ),
         recentEncountersSummary,
+        telemetrySummaryText: telemetryShareSummary,
         telemetry: {
           steps: telemetry.steps,
           restingHr: telemetry.restingHr,

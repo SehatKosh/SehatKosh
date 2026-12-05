@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Image,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -9,12 +10,15 @@ import {
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Edit2,
   RefreshCw,
   Sparkles,
 } from "lucide-react-native";
 import { useAppTheme } from "../../constants/themeContext";
 import { RADII } from "../../constants/theme";
+import { parseAviResponse } from "../../services/promptGuard";
 
 export interface ChatMessage {
   id: string;
@@ -43,6 +47,7 @@ export function ChatMessageBubble({
 }: ChatMessageBubbleProps) {
   const { theme, isDark } = useAppTheme();
   const [showCursor, setShowCursor] = useState(true);
+  const [thinkingExpanded, setThinkingExpanded] = useState(false);
 
   // Blinking cursor during streaming
   useEffect(() => {
@@ -150,25 +155,94 @@ export function ChatMessageBubble({
     );
   }
 
-  // ── 3. Avi Response (Borderless Minimalist Typography) ─────────────────────
-  // Matches Gemini Mobile: borderless text directly on canvas, generous whitespace
+  // ── 3. Avi Response (Borderless Minimalist Typography + Collapsible Thinking)
+  const parsed = parseAviResponse(message.content);
+  const displayAnswer = parsed.answer || (parsed.isThinking ? "" : message.content);
+
   return (
     <View style={styles.assistantContainer}>
-      {/* Response Content with bold typography */}
-      <View style={styles.assistantContentWrapper}>
-        <Text
-          style={[
-            styles.assistantText,
-            { color: theme.textPrimary },
-          ]}
-        >
-          {message.content}
-          {message.isStreaming && (
-            <Text style={{ color: "#3B82F6", fontWeight: "700" }}>
-              {showCursor ? " ▌" : " "}
+      {parsed.thinking ? (
+        <View style={{ marginBottom: 10 }}>
+          <TouchableOpacity
+            onPress={() => setThinkingExpanded((v) => !v)}
+            activeOpacity={0.75}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              alignSelf: "flex-start",
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              backgroundColor: isDark ? "rgba(56, 189, 248, 0.08)" : "#F1F5F9",
+              borderColor: isDark ? "rgba(56, 189, 248, 0.22)" : "#CBD5E1",
+            }}
+          >
+            <Sparkles size={12} color={isDark ? "#38BDF8" : "#0284C7"} />
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: "600",
+                color: isDark ? "#7DD3FC" : "#0369A1",
+              }}
+            >
+              {parsed.isThinking && message.isStreaming
+                ? "Thinking..."
+                : message.latencyMs !== undefined
+                ? `Thought (${(message.latencyMs / 1000).toFixed(1)}s)`
+                : "Show Thinking"}
             </Text>
+            {thinkingExpanded ? (
+              <ChevronUp size={13} color={isDark ? "#7DD3FC" : "#0369A1"} />
+            ) : (
+              <ChevronDown size={13} color={isDark ? "#7DD3FC" : "#0369A1"} />
+            )}
+          </TouchableOpacity>
+
+          {thinkingExpanded && (
+            <View
+              style={{
+                marginTop: 8,
+                padding: 12,
+                borderRadius: 12,
+                borderLeftWidth: 2,
+                borderLeftColor: isDark ? "#38BDF8" : "#0284C7",
+                backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  lineHeight: 18,
+                  color: theme.textSecondary,
+                }}
+              >
+                {parsed.thinking}
+              </Text>
+            </View>
           )}
-        </Text>
+        </View>
+      ) : null}
+
+      {/* Response Content rendered as lightweight Markdown */}
+      <View style={styles.assistantContentWrapper}>
+        <AviMarkdown
+          text={displayAnswer}
+          isDark={isDark}
+          colors={{
+            text: theme.textPrimary,
+            muted: theme.textSecondary,
+            border: theme.border,
+          }}
+          trailing={
+            message.isStreaming ? (
+              <Text style={{ color: "#3B82F6", fontWeight: "700" }}>
+                {showCursor ? " ▌" : " "}
+              </Text>
+            ) : null
+          }
+        />
       </View>
 
       {/* Interactive Prescription / Medication Verification Chips if extracted */}
@@ -244,6 +318,273 @@ export function ChatMessageBubble({
           </Text>
         )}
       </View>
+    </View>
+  );
+}
+
+// ─── Lightweight Markdown Renderer (no external deps) ────────────────────────
+
+type MdBlock =
+  | { kind: "heading"; level: 1 | 2 | 3; text: string }
+  | { kind: "bullet"; text: string; indent: number }
+  | { kind: "numbered"; marker: string; text: string; indent: number }
+  | { kind: "paragraph"; text: string }
+  | { kind: "rule" };
+
+function parseMarkdownBlocks(src: string): MdBlock[] {
+  const blocks: MdBlock[] = [];
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  let para: string[] = [];
+
+  const flushPara = () => {
+    if (para.length) {
+      blocks.push({ kind: "paragraph", text: para.join(" ").trim() });
+      para = [];
+    }
+  };
+
+  for (const raw of lines) {
+    const line = raw.replace(/\t/g, "  ");
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      flushPara();
+      continue;
+    }
+
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushPara();
+      blocks.push({ kind: "rule" });
+      continue;
+    }
+
+    const heading = trimmed.match(/^(#{1,6})\s+(.*?)\s*#*$/);
+    if (heading) {
+      flushPara();
+      const level = Math.min(heading[1].length, 3) as 1 | 2 | 3;
+      blocks.push({ kind: "heading", level, text: heading[2] });
+      continue;
+    }
+
+    const indent = Math.min(Math.floor((line.length - line.trimStart().length) / 2), 3);
+
+    const bullet = trimmed.match(/^[*\-•+]\s+(.*)$/);
+    if (bullet) {
+      flushPara();
+      blocks.push({ kind: "bullet", text: bullet[1], indent });
+      continue;
+    }
+
+    const numbered = trimmed.match(/^(\d{1,3})[.)]\s+(.*)$/);
+    if (numbered) {
+      flushPara();
+      blocks.push({ kind: "numbered", marker: `${numbered[1]}.`, text: numbered[2], indent });
+      continue;
+    }
+
+    para.push(trimmed);
+  }
+  flushPara();
+  return blocks;
+}
+
+type InlineToken =
+  | { t: "text"; v: string }
+  | { t: "bold"; v: InlineToken[] }
+  | { t: "italic"; v: InlineToken[] }
+  | { t: "code"; v: string };
+
+function parseInline(src: string): InlineToken[] {
+  const out: InlineToken[] = [];
+  let buf = "";
+  let i = 0;
+  const pushText = () => {
+    if (buf) {
+      out.push({ t: "text", v: buf });
+      buf = "";
+    }
+  };
+
+  while (i < src.length) {
+    const ch = src[i];
+
+    // Inline code
+    if (ch === "`") {
+      const end = src.indexOf("`", i + 1);
+      if (end > i + 1) {
+        pushText();
+        out.push({ t: "code", v: src.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Bold: **text** or __text__
+    if ((ch === "*" || ch === "_") && src[i + 1] === ch) {
+      const delim = ch + ch;
+      const end = src.indexOf(delim, i + 2);
+      if (end > i + 2) {
+        pushText();
+        out.push({ t: "bold", v: parseInline(src.slice(i + 2, end)) });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Italic: *text* or _text_ (not surrounded by spaces / not mid-word for "_")
+    if ((ch === "*" || ch === "_") && src[i + 1] !== ch && src[i + 1] && src[i + 1] !== " ") {
+      const prev = i > 0 ? src[i - 1] : " ";
+      const wordBoundary = ch === "*" || !/[A-Za-z0-9]/.test(prev);
+      if (wordBoundary) {
+        let end = i + 1;
+        while (end < src.length) {
+          end = src.indexOf(ch, end);
+          if (end === -1) break;
+          if (src[end - 1] !== " " && src[end + 1] !== ch) break;
+          end += 1;
+        }
+        if (end > i + 1) {
+          pushText();
+          out.push({ t: "italic", v: parseInline(src.slice(i + 1, end)) });
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+
+    buf += ch;
+    i += 1;
+  }
+  pushText();
+  return out;
+}
+
+interface MdColors {
+  text: string;
+  muted: string;
+  border: string;
+}
+
+function renderInline(
+  tokens: InlineToken[],
+  isDark: boolean,
+  colors: MdColors,
+  keyPrefix: string
+): React.ReactNode[] {
+  return tokens.map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.t) {
+      case "text":
+        return tok.v;
+      case "bold":
+        return (
+          <Text key={key} style={{ fontWeight: "700", color: colors.text }}>
+            {renderInline(tok.v, isDark, colors, key)}
+          </Text>
+        );
+      case "italic":
+        return (
+          <Text key={key} style={{ fontStyle: "italic" }}>
+            {renderInline(tok.v, isDark, colors, key)}
+          </Text>
+        );
+      case "code":
+        return (
+          <Text
+            key={key}
+            style={{
+              fontFamily: Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" }),
+              fontSize: 14,
+              color: isDark ? "#7DD3FC" : "#0369A1",
+              backgroundColor: isDark ? "rgba(56, 189, 248, 0.12)" : "#F1F5F9",
+            }}
+          >
+            {` ${tok.v} `}
+          </Text>
+        );
+      default:
+        return null;
+    }
+  });
+}
+
+function AviMarkdown({
+  text,
+  isDark,
+  colors,
+  trailing,
+}: {
+  text: string;
+  isDark: boolean;
+  colors: MdColors;
+  trailing?: React.ReactNode;
+}) {
+  const blocks = useMemo(() => parseMarkdownBlocks(text || ""), [text]);
+
+  if (blocks.length === 0) {
+    return trailing ? <Text style={[styles.assistantText, { color: colors.text }]}>{trailing}</Text> : null;
+  }
+
+  const lastIdx = blocks.length - 1;
+
+  return (
+    <View style={styles.mdRoot}>
+      {blocks.map((block, idx) => {
+        const key = `md-${idx}`;
+        const tail = idx === lastIdx ? trailing : null;
+
+        if (block.kind === "rule") {
+          return (
+            <View key={key}>
+              <View style={[styles.mdRule, { backgroundColor: colors.border }]} />
+              {tail ? <Text style={[styles.assistantText, { color: colors.text }]}>{tail}</Text> : null}
+            </View>
+          );
+        }
+
+        if (block.kind === "heading") {
+          const size = block.level === 1 ? 21 : block.level === 2 ? 19 : 17;
+          return (
+            <Text
+              key={key}
+              style={[
+                styles.mdHeading,
+                { fontSize: size, lineHeight: size + 7, color: colors.text, marginTop: idx === 0 ? 0 : 8 },
+              ]}
+            >
+              {renderInline(parseInline(block.text), isDark, colors, key)}
+              {tail}
+            </Text>
+          );
+        }
+
+        if (block.kind === "bullet" || block.kind === "numbered") {
+          return (
+            <View key={key} style={[styles.mdListRow, { paddingLeft: block.indent * 16 }]}>
+              <Text
+                style={[
+                  styles.assistantText,
+                  styles.mdListMarker,
+                  { color: block.kind === "bullet" ? (isDark ? "#38BDF8" : "#0284C7") : colors.muted },
+                ]}
+              >
+                {block.kind === "bullet" ? (block.indent > 0 ? "◦" : "•") : block.marker}
+              </Text>
+              <Text style={[styles.assistantText, styles.mdListText, { color: colors.text }]}>
+                {renderInline(parseInline(block.text), isDark, colors, key)}
+                {tail}
+              </Text>
+            </View>
+          );
+        }
+
+        return (
+          <Text key={key} style={[styles.assistantText, { color: colors.text }]}>
+            {renderInline(parseInline(block.text), isDark, colors, key)}
+            {tail}
+          </Text>
+        );
+      })}
     </View>
   );
 }
@@ -340,6 +681,28 @@ const styles = StyleSheet.create({
   },
   assistantContentWrapper: {
     width: "100%",
+  },
+  mdRoot: {
+    gap: 8,
+  },
+  mdHeading: {
+    fontWeight: "700",
+    letterSpacing: -0.3,
+  },
+  mdListRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  mdListMarker: {
+    minWidth: 20,
+    fontWeight: "600",
+  },
+  mdListText: {
+    flex: 1,
+  },
+  mdRule: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 6,
   },
   assistantText: {
     fontSize: 16,

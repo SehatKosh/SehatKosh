@@ -415,22 +415,46 @@ function mapHttpError(
   );
 }
 
+class ScribeTimeoutError extends Error {
+  constructor() {
+    super("Scribe OCR request timed out.");
+    this.name = "AbortError";
+  }
+}
+
+/**
+ * FileSystem.uploadAsync requires a local file:// URI. Normalizes bare paths
+ * and copies content:// (Android SAF / picker) URIs into the cache directory.
+ */
+async function ensureFileUri(prepared: PreparedScribeImage): Promise<string> {
+  const uri = prepared.uri;
+  if (/^file:\/\//i.test(uri)) return uri;
+  if (uri.startsWith("/")) return `file://${uri}`;
+
+  if (/^content:\/\//i.test(uri) && FileSystem.cacheDirectory) {
+    const target = `${FileSystem.cacheDirectory}scribe-upload-${Date.now()}.jpg`;
+    await FileSystem.copyAsync({ from: uri, to: target });
+    return target;
+  }
+
+  throw new ScribeOcrError(
+    "Photo could not be read from device storage. Please retake the photo.",
+    "invalid_image",
+    415,
+    false
+  );
+}
+
 async function sendOcrRequest(
   baseUrl: string,
   apiKey: string,
   prepared: PreparedScribeImage
 ): Promise<ScribeOcrResult> {
-  const formData = new FormData();
-  formData.append("image", {
-    uri: prepared.uri,
-    name: prepared.name,
-    type: prepared.type,
-  } as unknown as Blob);
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SCRIBE_TIMEOUT_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
+    const fileUri = await ensureFileUri(prepared);
+
     const headers: Record<string, string> = {
       Accept: "application/json",
     };
@@ -438,16 +462,24 @@ async function sendOcrRequest(
       headers["X-API-Key"] = apiKey;
     }
 
-    // Do NOT set Content-Type manually so React Native generates the multipart boundary
-    const res = await fetch(`${baseUrl}/ocr`, {
-      method: "POST",
+    // Native multipart upload — avoids RN fetch/FormData "Unsupported FormDataPart
+    // implementation" on Android. Content-Type + boundary are generated natively.
+    const uploadPromise = FileSystem.uploadAsync(`${baseUrl}/ocr`, fileUri, {
+      httpMethod: "POST",
+      uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+      fieldName: "image",
+      mimeType: prepared.type,
       headers,
-      body: formData,
-      signal: controller.signal,
     });
-    clearTimeout(timer);
 
-    const rawText = await res.text().catch(() => "");
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new ScribeTimeoutError()), SCRIBE_TIMEOUT_MS);
+    });
+
+    const res = await Promise.race([uploadPromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
+
+    const rawText = typeof res.body === "string" ? res.body : "";
     let body: Record<string, unknown> | null = null;
     if (rawText) {
       try {
@@ -457,7 +489,8 @@ async function sendOcrRequest(
       }
     }
 
-    if (!res.ok) {
+    const ok = res.status >= 200 && res.status < 300;
+    if (!ok) {
       throw mapHttpError(res.status, body, rawText);
     }
 
@@ -483,14 +516,14 @@ async function sendOcrRequest(
       imageSize: body.image_size as ScribeOcrResult["imageSize"],
     };
   } catch (err: unknown) {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (err instanceof ScribeOcrError) {
       throw err;
     }
     const isAbort = (err as Error)?.name === "AbortError";
     throw new ScribeOcrError(
       isAbort
-        ? "Scribe OCR request timed out after 120s."
+        ? `Scribe OCR request timed out after ${Math.round(SCRIBE_TIMEOUT_MS / 1000)}s.`
         : (err as Error)?.message ||
           "Network error connecting to Scribe OCR service.",
       isAbort ? "model_timeout" : "network_error",

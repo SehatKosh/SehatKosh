@@ -523,9 +523,9 @@ export default function SessionDetailScreen() {
         <TouchableOpacity
           onPress={() =>
             Alert.alert(
-              "Export HL7 FHIR Standard",
-              `Preparing encounter ${id} as an HL7 FHIR R4 JSON bundle compatible with hospital EHR systems.`,
-              [{ text: "Cancel" }, { text: "Export & Share" }]
+              "Download Record",
+              "We'll prepare a copy of this visit that you can share with any hospital.",
+              [{ text: "Cancel", style: "cancel" }, { text: "Download" }]
             )
           }
           activeOpacity={0.7}
@@ -539,7 +539,7 @@ export default function SessionDetailScreen() {
         >
           <FileCode2 size={18} color="#0284C7" />
           <Text style={styles.exportBtnText}>
-            Export HL7 FHIR Standard (JSON)
+            Download Record
           </Text>
         </TouchableOpacity>
       </ScrollView>

@@ -401,7 +401,7 @@ export default function OcrVerifyScreen() {
               ]}
             >
               {isSaving
-                ? "Saving to EMR & S3 Vault..."
+                ? "Saving..."
                 : `Confirm & Save (${medications.length} meds · ${labObservations.length} labs)`}
             </Text>
           </TouchableOpacity>
@@ -473,7 +473,7 @@ export default function OcrVerifyScreen() {
               ]}
             >
               {!pdfRasterized
-                ? "PDF will be archived in S3 Vault. Enter or paste key notes below."
+                ? "Your PDF will be saved. Add any key notes below."
                 : "Tap to collapse verification sheet"}
             </Text>
           </View>
@@ -532,7 +532,7 @@ export default function OcrVerifyScreen() {
                   ]}
                 >
                   {isPdf && !pdfRasterized
-                    ? "Running in Expo Go — PDF rasterization is unavailable. The raw PDF will still upload to S3 Vault; type or paste notes below."
+                    ? "PDF preview isn't available here. Your PDF will still be saved; add any key notes below."
                     : isTruncated
                     ? "OCR output was truncated by length limit. Verify missing lines against the document."
                     : `${illegibleCount} [illegible] marker(s) detected in handwriting. Edit the bilingual text or fields below before saving.`}

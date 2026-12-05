@@ -9,7 +9,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { MoonStar, Sun, Watch } from "lucide-react-native";
+import { Watch } from "lucide-react-native";
 
 import { useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
@@ -34,7 +34,7 @@ const HORIZONTAL_PADDING = 16;
 
 export default function ActivityScreen() {
   const insets = useSafeAreaInsets();
-  const { colors, isDark, toggleTheme } = useTheme();
+  const { colors, isDark } = useTheme();
   const {
     patient,
     telemetry,
@@ -394,26 +394,13 @@ export default function ActivityScreen() {
           />
         }
       >
-        {/* ── Top Header: Patient Greeting, Sync Pill, Theme Switcher ──────── */}
+        {/* ── Top Header: Greeting + Sync Pill ──────── */}
         <View style={styles.headerRow}>
-          <View>
-            <Text
-              style={[
-                styles.greetingText,
-                { color: colors.textPrimary },
-              ]}
-            >
-              {patient.greetingName}
-            </Text>
-            <Text
-              style={[
-                styles.dateSubText,
-                { color: colors.textSecondary },
-              ]}
-            >
-              Today
-            </Text>
-          </View>
+          <Text
+            style={[styles.greetingText, { color: colors.textPrimary }]}
+          >
+            {patient.greetingName}
+          </Text>
 
           <View style={styles.headerRightRow}>
             {/* Interactive Telemetry Sync Pill */}
@@ -440,25 +427,6 @@ export default function ActivityScreen() {
               </Text>
             </TouchableOpacity>
 
-            {/* Strict Theme Toggle */}
-            <TouchableOpacity
-              accessibilityLabel="Toggle Theme"
-              onPress={toggleTheme}
-              activeOpacity={0.7}
-              style={[
-                styles.themeBtn,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "#CBD5E1",
-                },
-              ]}
-            >
-              {isDark ? (
-                <Sun size={16} color="#FBBF24" />
-              ) : (
-                <MoonStar size={16} color="#6366F1" />
-              )}
-            </TouchableOpacity>
           </View>
         </View>
 
@@ -607,11 +575,6 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: -0.5,
   },
-  dateSubText: {
-    fontSize: 13,
-    fontWeight: "500",
-    marginTop: 1,
-  },
   headerRightRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -634,14 +597,6 @@ const styles = StyleSheet.create({
   syncText: {
     fontSize: 12,
     fontWeight: "600",
-  },
-  themeBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
   },
   bentoGrid: {
     gap: 12,

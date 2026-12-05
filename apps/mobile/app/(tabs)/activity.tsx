@@ -14,12 +14,21 @@ import { MoonStar, Sun, Watch } from "lucide-react-native";
 import { useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
 import { AppleHealthSingleRing } from "../../components/telemetry/AppleHealthSingleRing";
-import { BentoMetricCard } from "../../components/telemetry/BentoMetricCard";
+import {
+  BentoHistoryPoint,
+  BentoMetricCard,
+  relativeDayLabel,
+} from "../../components/telemetry/BentoMetricCard";
 import {
   MetricDetailData,
   MetricDetailSheet,
 } from "../../components/telemetry/MetricDetailSheet";
 import { TelemetrySyncModal } from "../../components/telemetry/TelemetrySyncModal";
+import {
+  DailyTelemetrySummary,
+  TELEMETRY_HISTORY_DAYS,
+  toLocalDateKey,
+} from "../../services/telemetryService";
 
 const HORIZONTAL_PADDING = 16;
 
@@ -42,141 +51,278 @@ export default function ActivityScreen() {
   );
   const [syncModalVisible, setSyncModalVisible] = useState(false);
 
-  const orderedAsc = [...dailyRollup].reverse();
-  const extractSeries = (
-    days: number,
-    pick: (d: (typeof dailyRollup)[number]) => number | null | undefined
-  ): number[] =>
-    orderedAsc
-      .slice(-days)
+  // ── Saved multi-day history (DailyTelemetrySummary[], newest first) ─────────
+  type Day = DailyTelemetrySummary;
+  type Pick = (d: Day) => number | null | undefined;
+
+  const todayKey = toLocalDateKey(new Date());
+  const byDate = new Map<string, Day>();
+  for (const d of dailyRollup) {
+    if (!byDate.has(d.date)) byDate.set(d.date, d);
+  }
+
+  const lastNDateKeys = (n: number): string[] => {
+    const now = new Date();
+    return Array.from({ length: n }, (_, i) =>
+      toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (n - 1 - i)))
+    );
+  };
+  const last7Keys = lastNDateKeys(TELEMETRY_HISTORY_DAYS);
+
+  const validNum = (v: number | null | undefined): v is number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0;
+
+  /** 7 slots oldest → newest; today's slot uses the live snapshot when the rollup lacks it. */
+  const historyPoints = (pick: Pick, todayLive: number | null): BentoHistoryPoint[] =>
+    last7Keys.map((key) => {
+      const day = byDate.get(key);
+      const saved = day ? pick(day) : null;
+      if (validNum(saved)) return { date: key, value: saved };
+      if (key === todayKey && validNum(todayLive)) return { date: key, value: todayLive };
+      return { date: key, value: null };
+    });
+
+  /** Series (oldest → newest) of valid values for the detail sheet chart. */
+  const extractSeries = (days: number, pick: Pick): number[] => {
+    const cutoff = lastNDateKeys(days)[0];
+    return [...dailyRollup]
+      .filter((d) => d.date >= cutoff)
+      .reverse()
       .map(pick)
-      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
-
-  const buildRecent = (
-    pickLabel: (d: (typeof dailyRollup)[number]) => string | null
-  ) =>
-    dailyRollup
-      .map((d) => {
-        const val = pickLabel(d);
-        return val ? { time: `${d.date} (${d.source})`, value: val } : null;
-      })
-      .filter((x): x is { time: string; value: string } => x !== null)
-      .slice(0, 3);
-
-  const toBars = (vals: number[], fallbackVal: number | null): number[] => {
-    if (vals.length >= 2) return vals.slice(-8);
-    if (vals.length === 1) return [vals[0]];
-    if (fallbackVal && fallbackVal > 0) return [fallbackVal];
-    return [0];
+      .filter(validNum);
   };
 
-  const hr7d = extractSeries(7, (d) => d.restingHr);
-  const hr30d = extractSeries(30, (d) => d.restingHr);
-  const spo27d = extractSeries(7, (d) => d.avgSpo2);
-  const spo230d = extractSeries(30, (d) => d.avgSpo2);
-  const bp7d = extractSeries(7, (d) => d.systolicBp);
-  const bp30d = extractSeries(30, (d) => d.systolicBp);
-  const sleep7d = extractSeries(7, (d) =>
-    d.sleepMinutes ? Number((d.sleepMinutes / 60).toFixed(1)) : null
+  const latestSaved = (pick: Pick): { day: Day; value: number } | null => {
+    for (const d of dailyRollup) {
+      const v = pick(d);
+      if (validNum(v)) return { day: d, value: v };
+    }
+    return null;
+  };
+
+  const buildHistoryRows = (formatDay: (d: Day) => string | null) =>
+    dailyRollup
+      .map((d) => {
+        const val = formatDay(d);
+        return val
+          ? { date: d.date, dateLabel: relativeDayLabel(d.date), value: val, source: d.source }
+          : null;
+      })
+      .filter(
+        (x): x is { date: string; dateLabel: string; value: string; source: Day["source"] } =>
+          x !== null
+      );
+
+  const fmtSleep = (mins: number) => `${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m`;
+
+  /**
+   * Resolves what a card shows: today's live value if present, otherwise the
+   * most recent saved reading with its date ("Yesterday", "Dec 4").
+   */
+  const resolveDisplay = (
+    liveValue: string | null,
+    pick: Pick,
+    formatDay: (d: Day) => string | null
+  ): { value: string; sublabel: string; isToday: boolean; hasValue: boolean } => {
+    if (liveValue) return { value: liveValue, sublabel: "Today", isToday: true, hasValue: true };
+    const latest = latestSaved(pick);
+    if (latest) {
+      const formatted = formatDay(latest.day);
+      if (formatted) {
+        return {
+          value: formatted,
+          sublabel: relativeDayLabel(latest.day.date),
+          isToday: latest.day.date === todayKey,
+          hasValue: true,
+        };
+      }
+    }
+    return { value: "--", sublabel: "Today", isToday: false, hasValue: false };
+  };
+
+  // Pickers
+  const pickHr: Pick = (d) => d.restingHr;
+  const pickSpo2: Pick = (d) => d.avgSpo2;
+  const pickSys: Pick = (d) => d.systolicBp;
+  const pickSleepH: Pick = (d) =>
+    d.sleepMinutes ? Number((d.sleepMinutes / 60).toFixed(1)) : null;
+  const pickDist: Pick = (d) => d.distanceKm;
+  const pickGluc: Pick = (d) => d.bloodGlucose;
+
+  // Day formatters (card value, no unit)
+  const fmtHrDay = (d: Day) => (validNum(d.restingHr) ? String(d.restingHr) : null);
+  const fmtSpo2Day = (d: Day) => (validNum(d.avgSpo2) ? String(d.avgSpo2) : null);
+  const fmtBpDay = (d: Day) =>
+    validNum(d.systolicBp) && validNum(d.diastolicBp) ? `${d.systolicBp}/${d.diastolicBp}` : null;
+  const fmtSleepDay = (d: Day) => (validNum(d.sleepMinutes) ? fmtSleep(d.sleepMinutes) : null);
+  const fmtDistDay = (d: Day) => (validNum(d.distanceKm) ? String(d.distanceKm) : null);
+  const fmtGlucDay = (d: Day) => (validNum(d.bloodGlucose) ? String(d.bloodGlucose) : null);
+
+  const liveSys = telemetry.bloodPressure ? Number(telemetry.bloodPressure.split("/")[0]) : null;
+  const liveSleepH = (() => {
+    const m = telemetry.sleepDuration?.match(/(\d+)h\s*(\d+)?m?/);
+    return m ? Number((Number(m[1]) + Number(m[2] || 0) / 60).toFixed(1)) : null;
+  })();
+
+  const hrDisplay = resolveDisplay(
+    telemetry.restingHr !== null ? String(telemetry.restingHr) : null,
+    pickHr,
+    fmtHrDay
   );
-  const sleep30d = extractSeries(30, (d) =>
-    d.sleepMinutes ? Number((d.sleepMinutes / 60).toFixed(1)) : null
+  const spo2Display = resolveDisplay(
+    telemetry.spo2 !== null ? String(telemetry.spo2) : null,
+    pickSpo2,
+    fmtSpo2Day
   );
-  const dist7d = extractSeries(7, (d) => d.distanceKm);
-  const dist30d = extractSeries(30, (d) => d.distanceKm);
-  const gluc7d = extractSeries(7, (d) => d.bloodGlucose);
-  const gluc30d = extractSeries(30, (d) => d.bloodGlucose);
+  const bpDisplay = resolveDisplay(telemetry.bloodPressure || null, pickSys, fmtBpDay);
+  const sleepDisplay = resolveDisplay(telemetry.sleepDuration || null, pickSleepH, fmtSleepDay);
+  const distDisplay = resolveDisplay(
+    telemetry.distanceKm > 0 ? String(telemetry.distanceKm) : null,
+    pickDist,
+    fmtDistDay
+  );
+  const glucDisplay = resolveDisplay(
+    telemetry.glucoseMgDl !== null ? String(telemetry.glucoseMgDl) : null,
+    pickGluc,
+    fmtGlucDay
+  );
+
+  const hrHistory = historyPoints(pickHr, telemetry.restingHr);
+  const spo2History = historyPoints(pickSpo2, telemetry.spo2);
+  const bpHistory = historyPoints(pickSys, liveSys);
+  const sleepHistory = historyPoints(pickSleepH, liveSleepH);
+  const distHistory = historyPoints(pickDist, telemetry.distanceKm);
+  const glucHistory = historyPoints(pickGluc, telemetry.glucoseMgDl);
+
+  const hr7d = extractSeries(7, pickHr);
+  const hr30d = extractSeries(30, pickHr);
+  const spo27d = extractSeries(7, pickSpo2);
+  const spo230d = extractSeries(30, pickSpo2);
+  const bp7d = extractSeries(7, pickSys);
+  const bp30d = extractSeries(30, pickSys);
+  const sleep7d = extractSeries(7, pickSleepH);
+  const sleep30d = extractSeries(30, pickSleepH);
+  const dist7d = extractSeries(7, pickDist);
+  const dist30d = extractSeries(30, pickDist);
+  const gluc7d = extractSeries(7, pickGluc);
+  const gluc30d = extractSeries(30, pickGluc);
+
+  const statusFor = (
+    disp: { sublabel: string; isToday: boolean; hasValue: boolean },
+    activeColor: string,
+    emptyText = "No reading yet"
+  ) =>
+    disp.isToday
+      ? { status: "Recorded today", statusColor: activeColor }
+      : disp.hasValue
+      ? { status: `Last recorded ${disp.sublabel}`, statusColor: activeColor }
+      : { status: emptyText, statusColor: colors.textMuted };
 
   const METRIC_DETAILS: Record<string, MetricDetailData> = {
     hr: {
       id: "hr",
       label: "Heart Rate",
-      currentValue: telemetry.restingHr !== null ? String(telemetry.restingHr) : "--",
+      currentValue: hrDisplay.value,
       unit: "BPM",
-      status: telemetry.restingHr !== null ? "Recorded" : "No reading today",
-      statusColor: telemetry.restingHr !== null ? "#10B981" : colors.textMuted,
+      ...statusFor(hrDisplay, "#10B981"),
       minRange: "--",
       maxRange: "--",
       sparklinePoints: hr7d.slice(-2),
       series7d: hr7d,
       series30d: hr30d,
-      recentReadings: buildRecent((d) => (d.restingHr ? `${d.restingHr} BPM` : null)),
+      recentReadings: [],
+      history: buildHistoryRows((d) => {
+        if (!validNum(d.restingHr)) return null;
+        const range =
+          validNum(d.minHr) && validNum(d.maxHr) && d.minHr !== d.maxHr
+            ? ` (${d.minHr}–${d.maxHr})`
+            : "";
+        return `${d.restingHr} BPM${range}`;
+      }),
     },
     spo2: {
       id: "spo2",
       label: "Blood Oxygen",
-      currentValue: telemetry.spo2 !== null ? String(telemetry.spo2) : "--",
+      currentValue: spo2Display.value,
       unit: "%",
-      status: telemetry.spo2 !== null ? "Recorded" : "No reading today",
-      statusColor: telemetry.spo2 !== null ? "#10B981" : colors.textMuted,
+      ...statusFor(spo2Display, "#10B981"),
       minRange: "--",
       maxRange: "--",
       sparklinePoints: spo27d.slice(-2),
       series7d: spo27d,
       series30d: spo230d,
-      recentReadings: buildRecent((d) => (d.avgSpo2 ? `${d.avgSpo2}%` : null)),
+      recentReadings: [],
+      history: buildHistoryRows((d) => (validNum(d.avgSpo2) ? `${d.avgSpo2}%` : null)),
     },
     bp: {
       id: "bp",
       label: "Blood Pressure",
-      currentValue: telemetry.bloodPressure || "--",
+      currentValue: bpDisplay.value,
       unit: "mmHg",
-      status: telemetry.bloodPressure ? "Recorded" : "No reading today",
-      statusColor: telemetry.bloodPressure ? "#10B981" : colors.textMuted,
+      ...statusFor(bpDisplay, "#10B981"),
       minRange: "--",
       maxRange: "--",
       sparklinePoints: bp7d.slice(-2),
       series7d: bp7d,
       series30d: bp30d,
-      recentReadings: buildRecent((d) =>
-        d.systolicBp && d.diastolicBp ? `${d.systolicBp}/${d.diastolicBp} mmHg` : null
-      ),
+      recentReadings: [],
+      history: buildHistoryRows((d) => {
+        const v = fmtBpDay(d);
+        return v ? `${v} mmHg` : null;
+      }),
     },
     sleep: {
       id: "sleep",
       label: "Sleep",
-      currentValue: telemetry.sleepDuration || "--",
+      currentValue: sleepDisplay.value,
       unit: "hrs",
-      status: telemetry.sleepDuration ? "Recorded" : "No sleep session recorded",
-      statusColor: telemetry.sleepDuration ? "#818CF8" : colors.textMuted,
+      ...statusFor(sleepDisplay, "#818CF8", "No sleep session recorded"),
       minRange: "--",
       maxRange: "--",
       sparklinePoints: sleep7d.slice(-2),
       series7d: sleep7d,
       series30d: sleep30d,
-      recentReadings: buildRecent((d) =>
-        d.sleepMinutes ? `${Math.floor(d.sleepMinutes / 60)}h ${d.sleepMinutes % 60}m` : null
-      ),
+      recentReadings: [],
+      history: buildHistoryRows(fmtSleepDay),
     },
     steps: {
       id: "steps",
       label: "Step Distance",
-      currentValue: telemetry.distanceKm > 0 ? `${telemetry.distanceKm}` : "--",
+      currentValue: distDisplay.value,
       unit: "KM",
-      status: `${Math.round((telemetry.steps / telemetry.stepGoal) * 100)}% of Daily Goal`,
-      statusColor: "#38BDF8",
+      status: distDisplay.isToday
+        ? `${Math.round((telemetry.steps / Math.max(1, telemetry.stepGoal)) * 100)}% of Daily Goal`
+        : distDisplay.hasValue
+        ? `Last recorded ${distDisplay.sublabel}`
+        : "No steps recorded yet",
+      statusColor: distDisplay.hasValue ? "#38BDF8" : colors.textMuted,
       minRange: "--",
       maxRange: "--",
       sparklinePoints: dist7d.slice(-2),
       series7d: dist7d,
       series30d: dist30d,
-      recentReadings: buildRecent((d) =>
-        d.distanceKm > 0 ? `${d.distanceKm} KM (${d.steps.toLocaleString()} steps)` : null
+      recentReadings: [],
+      history: buildHistoryRows((d) =>
+        validNum(d.distanceKm) || validNum(d.steps)
+          ? `${d.distanceKm} KM · ${d.steps.toLocaleString()} steps`
+          : null
       ),
     },
     glucose: {
       id: "glucose",
       label: "Blood Glucose",
-      currentValue: telemetry.glucoseMgDl !== null ? String(telemetry.glucoseMgDl) : "--",
+      currentValue: glucDisplay.value,
       unit: "mg/dL",
-      status: telemetry.glucoseMgDl !== null ? "Recorded" : "No reading today",
-      statusColor: telemetry.glucoseMgDl !== null ? "#10B981" : colors.textMuted,
+      ...statusFor(glucDisplay, "#10B981"),
       minRange: "--",
       maxRange: "--",
       sparklinePoints: gluc7d.slice(-2),
       series7d: gluc7d,
       series30d: gluc30d,
-      recentReadings: buildRecent((d) => (d.bloodGlucose ? `${d.bloodGlucose} mg/dL` : null)),
+      recentReadings: [],
+      history: buildHistoryRows((d) =>
+        validNum(d.bloodGlucose) ? `${d.bloodGlucose} mg/dL` : null
+      ),
     },
   };
 
@@ -332,12 +478,13 @@ export default function ActivityScreen() {
               <BentoMetricCard
                 id="hr"
                 label="Heart Rate"
-                sublabel="Today"
-                value={telemetry.restingHr !== null ? String(telemetry.restingHr) : "--"}
+                sublabel={hrDisplay.sublabel}
+                value={hrDisplay.value}
                 unit="BPM"
                 accentColor="#FA114F"
                 valueColor="#FA114F"
-                bars={toBars(hr7d, telemetry.restingHr)}
+                history={hrHistory}
+                barScale="range"
                 onPress={handleCardPress}
               />
             </View>
@@ -345,12 +492,13 @@ export default function ActivityScreen() {
               <BentoMetricCard
                 id="spo2"
                 label="Blood Oxygen"
-                sublabel="Today"
-                value={telemetry.spo2 !== null ? String(telemetry.spo2) : "--"}
+                sublabel={spo2Display.sublabel}
+                value={spo2Display.value}
                 unit="%"
                 accentColor="#0284C7"
                 valueColor="#0284C7"
-                bars={toBars(spo27d, telemetry.spo2)}
+                history={spo2History}
+                barScale="range"
                 onPress={handleCardPress}
               />
             </View>
@@ -362,12 +510,13 @@ export default function ActivityScreen() {
               <BentoMetricCard
                 id="bp"
                 label="Blood Pressure"
-                sublabel="Today"
-                value={telemetry.bloodPressure || "--"}
+                sublabel={bpDisplay.sublabel}
+                value={bpDisplay.value}
                 unit="mmHg"
                 accentColor="#F59E0B"
                 valueColor="#F59E0B"
-                bars={toBars(bp7d, telemetry.bloodPressure ? Number(telemetry.bloodPressure.split("/")[0]) : null)}
+                history={bpHistory}
+                barScale="range"
                 onPress={handleCardPress}
               />
             </View>
@@ -375,11 +524,12 @@ export default function ActivityScreen() {
               <BentoMetricCard
                 id="sleep"
                 label="Sleep"
-                sublabel="Today"
-                value={telemetry.sleepDuration || "--"}
+                sublabel={sleepDisplay.sublabel}
+                value={sleepDisplay.value}
                 accentColor="#818CF8"
                 valueColor="#818CF8"
-                bars={toBars(sleep7d, telemetry.sleepDuration ? 7 : null)}
+                history={sleepHistory}
+                barScale="zero"
                 onPress={handleCardPress}
               />
             </View>
@@ -391,12 +541,13 @@ export default function ActivityScreen() {
               <BentoMetricCard
                 id="steps"
                 label="Step Distance"
-                sublabel="Today"
-                value={telemetry.distanceKm > 0 ? `${telemetry.distanceKm}` : "--"}
+                sublabel={distDisplay.sublabel}
+                value={distDisplay.value}
                 unit="KM"
                 accentColor="#38BDF8"
                 valueColor="#38BDF8"
-                bars={toBars(dist7d, telemetry.distanceKm)}
+                history={distHistory}
+                barScale="zero"
                 onPress={handleCardPress}
               />
             </View>
@@ -404,12 +555,13 @@ export default function ActivityScreen() {
               <BentoMetricCard
                 id="glucose"
                 label="Blood Glucose"
-                sublabel="Today"
-                value={telemetry.glucoseMgDl !== null ? String(telemetry.glucoseMgDl) : "--"}
+                sublabel={glucDisplay.sublabel}
+                value={glucDisplay.value}
                 unit="mg/dL"
                 accentColor="#10B981"
                 valueColor="#10B981"
-                bars={toBars(gluc7d, telemetry.glucoseMgDl)}
+                history={glucHistory}
+                barScale="range"
                 onPress={handleCardPress}
               />
             </View>

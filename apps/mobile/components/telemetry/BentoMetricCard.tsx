@@ -8,6 +8,11 @@ import {
 import { ChevronRight } from "lucide-react-native";
 import { useTheme } from "../../context/ThemeContext";
 
+export interface BentoHistoryPoint {
+  date: string; // YYYY-MM-DD (local)
+  value: number | null;
+}
+
 export interface BentoMetricCardProps {
   id: string;
   label: string;
@@ -17,14 +22,62 @@ export interface BentoMetricCardProps {
   valueColor?: string;
   unitColor?: string;
   accentColor?: string;
-  bars?: number[]; // array of 0 to 100 percentage values (8 bars)
+  /** Real multi-day history (oldest → newest). Preferred over `bars`. */
+  history?: BentoHistoryPoint[];
+  /**
+   * "zero": bar height = value / max (cumulative metrics: steps, distance, sleep).
+   * "range": bar height scaled between min and max (vitals: HR, SpO2, BP, glucose).
+   */
+  barScale?: "zero" | "range";
+  bars?: number[]; // raw values (oldest → newest); normalized internally
   ticks?: number[]; // backward-compatible alias
   onPress: (id: string) => void;
 }
 
-// 8 spacious baseline bar heights representing a day's telemetry rhythm
-const DEFAULT_8_BARS = [25, 20, 35, 65, 80, 75, 60, 30];
-const EMPTY_8_BARS = [12, 12, 12, 12, 12, 12, 12, 12];
+const SLOT_COUNT = 7;
+const EMPTY_HEIGHT = 8;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function parseDateKey(key: string): Date | null {
+  const m = key.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+/** "Today" / "Yesterday" / "Dec 4" for a local YYYY-MM-DD key. */
+export function relativeDayLabel(key: string): string {
+  const d = parseDateKey(key);
+  if (!d) return key;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((today.getTime() - d.getTime()) / 86400000);
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+
+function shortDayLabel(key: string): string {
+  const d = parseDateKey(key);
+  if (!d) return "";
+  const rel = relativeDayLabel(key);
+  return rel === "Today" ? "Today" : WEEKDAYS[d.getDay()];
+}
+
+function normalizeHeights(values: Array<number | null>, scale: "zero" | "range"): number[] {
+  const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+  if (valid.length === 0) return values.map(() => EMPTY_HEIGHT);
+  const max = Math.max(...valid);
+  const min = Math.min(...valid);
+  return values.map((v) => {
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return EMPTY_HEIGHT;
+    if (scale === "range") {
+      if (max === min) return 70;
+      return Math.round(35 + ((v - min) / (max - min)) * 65);
+    }
+    return Math.max(14, Math.round((v / max) * 100));
+  });
+}
 
 export function BentoMetricCard({
   id,
@@ -35,6 +88,8 @@ export function BentoMetricCard({
   valueColor,
   unitColor,
   accentColor = "#FA114F",
+  history,
+  barScale = "zero",
   bars,
   ticks,
   onPress,
@@ -43,19 +98,45 @@ export function BentoMetricCard({
 
   const isNoData = !value || value === "--" || value === "null";
   const displayValue = isNoData ? "--" : value;
-  const displaySublabel = isNoData ? "No data today" : sublabel;
 
-  // Normalize bars to exactly 8 spacious slots
-  const sourceBars = bars ?? ticks ?? (isNoData ? EMPTY_8_BARS : DEFAULT_8_BARS);
-  const displayBars = useMemo(() => {
-    if (isNoData) return EMPTY_8_BARS;
-    if (!sourceBars || sourceBars.length === 0) return DEFAULT_8_BARS;
-    if (sourceBars.length === 8) return sourceBars;
-    return Array.from({ length: 8 }, (_, i) => {
-      const idx = Math.floor((i / 8) * sourceBars.length);
-      return sourceBars[idx] ?? 20;
+  // Build bar slots from real history (preferred) or legacy raw values.
+  const { slots, startLabel, endLabel, hasHistory } = useMemo(() => {
+    if (history && history.length > 0) {
+      const trimmed = history.slice(-SLOT_COUNT);
+      const heights = normalizeHeights(trimmed.map((h) => h.value), barScale);
+      const any = trimmed.some((h) => typeof h.value === "number" && h.value > 0);
+      return {
+        slots: trimmed.map((h, i) => ({
+          height: heights[i],
+          filled: typeof h.value === "number" && h.value > 0,
+          key: h.date,
+        })),
+        startLabel: shortDayLabel(trimmed[0].date),
+        endLabel: shortDayLabel(trimmed[trimmed.length - 1].date),
+        hasHistory: any,
+      };
+    }
+    const raw = (bars ?? ticks ?? []).filter((v) => Number.isFinite(v) && v > 0).slice(-SLOT_COUNT);
+    const heights = normalizeHeights(raw, barScale);
+    const padded = Array.from({ length: SLOT_COUNT }, (_, i) => {
+      const idx = i - (SLOT_COUNT - raw.length);
+      return idx >= 0
+        ? { height: heights[idx], filled: true, key: `b-${i}` }
+        : { height: EMPTY_HEIGHT, filled: false, key: `b-${i}` };
     });
-  }, [sourceBars, isNoData]);
+    return {
+      slots: padded,
+      startLabel: `${SLOT_COUNT}d ago`,
+      endLabel: "Today",
+      hasHistory: raw.length > 0,
+    };
+  }, [history, bars, ticks, barScale]);
+
+  const displaySublabel = isNoData
+    ? hasHistory
+      ? "No recent reading"
+      : "No data yet"
+    : sublabel;
 
   // Translucent track color
   const trackBgColor = useMemo(() => {
@@ -105,7 +186,7 @@ export function BentoMetricCard({
         </View>
       </View>
 
-      {/* ── Row 2: Subtitle (Today / No data today) ── */}
+      {/* ── Row 2: Subtitle (Today / Yesterday / Dec 4 / No data) ── */}
       <Text
         style={[
           styles.timestampText,
@@ -143,14 +224,15 @@ export function BentoMetricCard({
         ) : null}
       </View>
 
-      {/* ── Row 4: 8 Spacious Apple-Style Vertical Bars ── */}
+      {/* ── Row 4: 7-Day History Bars (oldest → newest) ── */}
       <View style={styles.barsContainer}>
         <View style={styles.barsRow}>
-          {displayBars.map((heightPercent, index) => {
-            const clamped = isNoData ? 8 : Math.max(12, Math.min(100, heightPercent));
+          {slots.map((slot) => {
+            const filled = slot.filled;
+            const clamped = filled ? Math.max(12, Math.min(100, slot.height)) : EMPTY_HEIGHT;
             return (
               <View
-                key={index}
+                key={slot.key}
                 style={[
                   styles.barTrack,
                   { backgroundColor: trackBgColor },
@@ -161,7 +243,8 @@ export function BentoMetricCard({
                     styles.barFill,
                     {
                       height: `${clamped}%`,
-                      backgroundColor: isNoData ? trackBgColor : accentColor,
+                      backgroundColor: filled ? accentColor : trackBgColor,
+                      opacity: filled && isNoData ? 0.55 : 1,
                     },
                   ]}
                 />
@@ -170,13 +253,13 @@ export function BentoMetricCard({
           })}
         </View>
 
-        {/* 2 Clean Spaced Time Indicators: 12 AM, 6 PM */}
+        {/* Day range indicators for the 7-day history */}
         <View style={styles.timeIndicatorsRow}>
           <Text style={[styles.timeLabel, { color: colors.textMuted }]}>
-            12 AM
+            {startLabel}
           </Text>
           <Text style={[styles.timeLabel, { color: colors.textMuted }]}>
-            6 PM
+            {endLabel}
           </Text>
         </View>
       </View>
@@ -250,15 +333,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   barTrack: {
-    width: 5,
+    width: 7,
     height: 32,
-    borderRadius: 2.5,
+    borderRadius: 3.5,
     justifyContent: "flex-end",
     overflow: "hidden",
   },
   barFill: {
-    width: 5,
-    borderRadius: 2.5,
+    width: 7,
+    borderRadius: 3.5,
   },
   timeIndicatorsRow: {
     flexDirection: "row",

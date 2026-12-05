@@ -5,6 +5,7 @@ import {
   Dimensions,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -30,6 +31,8 @@ export interface MetricDetailData {
   series7d?: number[];
   series30d?: number[];
   recentReadings: Array<{ time: string; value: string }>;
+  /** Saved daily readings (newest first) for the "Recent History" list. */
+  history?: Array<{ date: string; dateLabel: string; value: string; source?: string }>;
 }
 
 interface MetricDetailSheetProps {
@@ -83,6 +86,16 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
 
   const linePath = pathCoordinates.join(" ");
   const areaPath = hasChart ? `${linePath} L ${graphWidth} ${graphHeight} L 0 ${graphHeight} Z` : "";
+
+  const historyRows: Array<{ key: string; dateLabel: string; sub?: string; value: string }> =
+    data.history && data.history.length > 0
+      ? data.history.map((h) => ({
+          key: h.date,
+          dateLabel: h.dateLabel,
+          sub: h.dateLabel === h.date ? h.source : [h.date, h.source].filter(Boolean).join(" · "),
+          value: h.value,
+        }))
+      : data.recentReadings.map((r) => ({ key: r.time, dateLabel: r.time, value: r.value }));
 
   const canLogManually = Boolean(onLogReading && INPUT_HINTS[data.id]);
 
@@ -273,25 +286,68 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                 )}
               </View>
 
-              {/* Recent Saved Readings */}
-              {data.recentReadings.length > 0 && (
-                <View style={{ gap: 6 }}>
-                  {data.recentReadings.slice(0, 3).map((r, idx) => (
-                    <View
-                      key={`${r.time}-${idx}`}
-                      style={{
-                        flexDirection: "row",
-                        justifyContent: "space-between",
-                        paddingHorizontal: 4,
-                      }}
-                    >
-                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>{r.time}</Text>
-                      <Text style={{ fontSize: 12, fontWeight: "700", color: colors.textPrimary }}>
-                        {r.value}
-                      </Text>
-                    </View>
-                  ))}
+              {/* Recent History — saved daily readings */}
+              {historyRows.length > 0 ? (
+                <View
+                  style={[
+                    styles.historyCard,
+                    {
+                      backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
+                      borderColor: colors.border,
+                    },
+                  ]}
+                >
+                  <View style={styles.historyHeader}>
+                    <Text style={[styles.historyTitle, { color: colors.textPrimary }]}>
+                      Recent History
+                    </Text>
+                    <Text style={[styles.historyCount, { color: colors.textMuted }]}>
+                      {historyRows.length} {historyRows.length === 1 ? "day" : "days"}
+                    </Text>
+                  </View>
+                  <ScrollView
+                    style={styles.historyScroll}
+                    nestedScrollEnabled
+                    showsVerticalScrollIndicator={historyRows.length > 4}
+                  >
+                    {historyRows.map((row, idx) => (
+                      <View
+                        key={`${row.key}-${idx}`}
+                        style={[
+                          styles.historyRow,
+                          idx < historyRows.length - 1 && {
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderBottomColor: colors.border,
+                          },
+                        ]}
+                      >
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                          <Text
+                            style={[styles.historyDate, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {row.dateLabel}
+                          </Text>
+                          {row.sub ? (
+                            <Text
+                              style={[styles.historySub, { color: colors.textMuted }]}
+                              numberOfLines={1}
+                            >
+                              {row.sub}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.historyValue, { color: data.statusColor }]}>
+                          {row.value}
+                        </Text>
+                      </View>
+                    ))}
+                  </ScrollView>
                 </View>
+              ) : (
+                <Text style={{ fontSize: 12, color: colors.textMuted, textAlign: "center" }}>
+                  No saved daily readings yet.
+                </Text>
               )}
 
               {/* Min/Max Baseline Indicator */}
@@ -519,6 +575,49 @@ const styles = StyleSheet.create({
   rangeVal: {
     fontSize: 14,
     fontWeight: "700",
+  },
+  historyCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  historyHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 4,
+  },
+  historyTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  historyCount: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  historyScroll: {
+    maxHeight: 176,
+  },
+  historyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 8,
+  },
+  historyDate: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  historySub: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  historyValue: {
+    fontSize: 13,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
   },
   askAviBtn: {
     flexDirection: "row",

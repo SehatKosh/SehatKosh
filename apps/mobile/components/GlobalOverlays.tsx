@@ -1,22 +1,25 @@
-import { BottomSheetModal, BottomSheetView } from "@gorhom/bottom-sheet";
 import { router } from "expo-router";
-import {
-  AlertTriangle,
-  ChevronRight,
-  ScanLine,
-  Stethoscope,
-  X,
-} from "lucide-react-native";
+import { ChevronRight, ScanLine, ShieldCheck, Stethoscope, X } from "lucide-react-native";
 import {
   createContext,
   PropsWithChildren,
+  useCallback,
   useContext,
   useEffect,
-  useRef,
+  useMemo,
   useState,
 } from "react";
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import {
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import Animated, { SlideInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useConsents } from "../context/ConsentContext";
 import { useTheme } from "../context/ThemeContext";
 
 type IntakeActions = { openIntakeActionSheet: () => void };
@@ -29,294 +32,241 @@ export function useIntakeActions() {
   return context;
 }
 
+const AnimatedView = Animated.View as any;
+
 export function GlobalOverlays({ children }: PropsWithChildren) {
-  const intakeSheetRef = useRef<BottomSheetModal>(null);
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const [consentVisible, setConsentVisible] = useState(false);
+  const { pending, approve, reject } = useConsents();
+  const [bannerReady, setBannerReady] = useState(false);
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const [intakeOpen, setIntakeOpen] = useState(false);
 
   useEffect(() => {
-    const mockRequest = setTimeout(() => setConsentVisible(true), 2500);
-    return () => clearTimeout(mockRequest);
+    const timer = setTimeout(() => setBannerReady(true), 2500);
+    return () => clearTimeout(timer);
   }, []);
 
+  const request = pending[0];
+  const showBanner = bannerReady && !!request && request.id !== dismissedId;
+
+  const closeIntake = useCallback(() => setIntakeOpen(false), []);
   const chooseIntake = (
     destination: "/intake/doctor-session" | "/intake/scan-document"
   ) => {
-    intakeSheetRef.current?.dismiss();
+    setIntakeOpen(false);
     router.push(destination);
   };
 
+  const actions = useMemo(
+    () => ({ openIntakeActionSheet: () => setIntakeOpen(true) }),
+    []
+  );
+
   return (
-    <IntakeActionsContext.Provider
-      value={{ openIntakeActionSheet: () => intakeSheetRef.current?.present() }}
-    >
+    <IntakeActionsContext.Provider value={actions}>
       {children}
 
-      {/* ── Doctor Access Request Toast ──────────────────── */}
-      {consentVisible && (
+      {/* ── Doctor Access Request Banner ─────────────────── */}
+      {showBanner && request && (
         <View
           style={[
-            styles.toastContainer,
-            { top: insets.top + 12 },
+            styles.banner,
+            {
+              top: insets.top + 10,
+              backgroundColor: colors.surfaceElevated,
+              borderColor: colors.border,
+            },
           ]}
         >
-          <View style={styles.toastRow}>
-            <AlertTriangle color="#FFFFFF" size={22} strokeWidth={2.5} />
-            <View style={styles.toastContent}>
-              <Text style={styles.toastBadge}>
-                DOCTOR ACCESS REQUEST
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Review doctor access request"
+            onPress={() => {
+              setDismissedId(request.id);
+              router.push("/doctor-approvals");
+            }}
+            style={styles.bannerRow}
+          >
+            <View style={styles.bannerIcon}>
+              <ShieldCheck size={20} color="#F59E0B" strokeWidth={2.2} />
+            </View>
+            <View style={styles.bannerText}>
+              <Text style={[styles.bannerTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                {request.doctor}
               </Text>
-              <Text style={styles.toastTitle}>
-                Dr. Ayesha Malik wants to view your records
+              <Text style={[styles.bannerSub, { color: colors.textSecondary }]} numberOfLines={1}>
+                {request.facility} {request.specialty} · Wants 24h access
               </Text>
-              <Text style={styles.toastSub}>
-                Cardiology at PIMS Hospital · Full history · 24 hours
-              </Text>
-              <View style={styles.toastActionRow}>
-                <TouchableOpacity
-                  onPress={() => setConsentVisible(false)}
-                  style={styles.toastRejectBtn}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.toastRejectText}>
-                    Reject
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => {
-                    setConsentVisible(false);
-                    Alert.alert(
-                      "Access approved",
-                      "Dr. Ayesha Malik can view your records for 24 hours."
-                    );
-                  }}
-                  style={styles.toastApproveBtn}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.toastApproveText}>
-                    Approve
-                  </Text>
-                </TouchableOpacity>
-              </View>
             </View>
             <TouchableOpacity
-              accessibilityLabel="Dismiss doctor access request"
-              onPress={() => setConsentVisible(false)}
-              style={styles.toastCloseBtn}
+              accessibilityLabel="Dismiss"
+              onPress={() => setDismissedId(request.id)}
+              hitSlop={10}
+              style={styles.bannerClose}
             >
-              <X color="#FFFFFF" size={19} />
+              <X color={colors.textSecondary} size={18} />
+            </TouchableOpacity>
+          </Pressable>
+          <View style={styles.bannerActions}>
+            <TouchableOpacity
+              onPress={() => reject(request.id)}
+              style={[
+                styles.bannerBtn,
+                { backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#F1F5F9" },
+              ]}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.bannerBtnText, { color: colors.textPrimary }]}>Reject</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => approve(request.id)}
+              style={[styles.bannerBtn, { backgroundColor: "#0284C7" }]}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.bannerBtnText, { color: "#FFFFFF" }]}>Approve</Text>
             </TouchableOpacity>
           </View>
         </View>
       )}
 
-      {/* ── Intake Action Sheet ──────────────────────────── */}
-      <BottomSheetModal
-        ref={intakeSheetRef}
-        snapPoints={["48%"]}
-        enablePanDownToClose
-        backgroundStyle={{
-          backgroundColor: colors.surface,
-          borderRadius: 24,
-          borderWidth: 1,
-          borderColor: colors.border,
-        }}
-        handleIndicatorStyle={{
-          backgroundColor: isDark ? "rgba(255,255,255,0.25)" : "#CBD5E1",
-          width: 48,
-        }}
+      {/* ── Intake Action Sheet (separate native window: no effect on the
+           screen beneath; Android back / gesture closes it) ───────────── */}
+      <Modal
+        visible={intakeOpen}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={closeIntake}
       >
-        <BottomSheetView
-          style={[
-            styles.sheetContent,
-            { paddingBottom: Math.max(insets.bottom, 16) },
-          ]}
-        >
-          {/* Header */}
-          <Text
+        <View style={styles.sheetRoot}>
+          <Pressable
+            style={styles.backdrop}
+            onPress={closeIntake}
+            accessibilityLabel="Close"
+          />
+          <AnimatedView
+            entering={SlideInDown.duration(260)}
             style={[
-              styles.sheetTitle,
-              { color: colors.textPrimary },
-            ]}
-          >
-            New Clinical Encounter
-          </Text>
-          <Text
-            style={[
-              styles.sheetSub,
-              { color: colors.textSecondary },
-            ]}
-          >
-            Log doctor consultation and link medical documents.
-          </Text>
-
-          {/* Primary Action — Log Doctor Consultation */}
-          <TouchableOpacity
-            onPress={() => chooseIntake("/intake/doctor-session")}
-            style={styles.primaryActionBtn}
-            activeOpacity={0.8}
-          >
-            <View style={styles.actionLeft}>
-              <View style={styles.primaryIconBox}>
-                <Stethoscope size={24} color="#FFFFFF" />
-              </View>
-              <View style={styles.actionMeta}>
-                <Text style={styles.primaryActionTitle}>
-                  Log Doctor Consultation
-                </Text>
-                <Text style={styles.primaryActionSub}>
-                  Record discussion, advice & attach prescription
-                </Text>
-              </View>
-            </View>
-            <ChevronRight size={20} color="#FFFFFF" />
-          </TouchableOpacity>
-
-          {/* Secondary Action — Quick Scan Only */}
-          <TouchableOpacity
-            onPress={() => chooseIntake("/intake/scan-document")}
-            style={[
-              styles.secondaryActionBtn,
+              styles.sheet,
               {
-                backgroundColor: colors.surfaceElevated,
+                backgroundColor: colors.surface,
                 borderColor: colors.border,
+                paddingBottom: Math.max(insets.bottom, 16) + 8,
               },
             ]}
-            activeOpacity={0.7}
           >
-            <View style={styles.actionLeft}>
-              <View
-                style={[
-                  styles.secondaryIconBox,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(255,255,255,0.08)"
-                      : "#E2E8F0",
-                  },
-                ]}
-              >
-                <ScanLine
-                  size={24}
-                  color={isDark ? "#38BDF8" : "#475569"}
-                />
+            <View
+              style={[
+                styles.handle,
+                { backgroundColor: isDark ? "rgba(255,255,255,0.25)" : "#CBD5E1" },
+              ]}
+            />
+            <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
+              Add Record
+            </Text>
+
+            <TouchableOpacity
+              onPress={() => chooseIntake("/intake/doctor-session")}
+              style={styles.primaryActionBtn}
+              activeOpacity={0.8}
+            >
+              <View style={styles.actionLeft}>
+                <View style={styles.primaryIconBox}>
+                  <Stethoscope size={24} color="#FFFFFF" />
+                </View>
+                <View style={styles.actionMeta}>
+                  <Text style={styles.primaryActionTitle}>Doctor Visit</Text>
+                  <Text style={styles.primaryActionSub}>
+                    Notes and prescription
+                  </Text>
+                </View>
               </View>
-              <View style={styles.actionMeta}>
-                <Text
+              <ChevronRight size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => chooseIntake("/intake/scan-document")}
+              style={[
+                styles.secondaryActionBtn,
+                { backgroundColor: colors.surfaceElevated, borderColor: colors.border },
+              ]}
+              activeOpacity={0.7}
+            >
+              <View style={styles.actionLeft}>
+                <View
                   style={[
-                    styles.secondaryActionTitle,
-                    { color: colors.textPrimary },
+                    styles.secondaryIconBox,
+                    { backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0" },
                   ]}
                 >
-                  Quick Scan Document Only
-                </Text>
-                <Text
-                  style={[
-                    styles.secondaryActionSub,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  Digitize lab report or past prescription image
-                </Text>
+                  <ScanLine size={24} color={isDark ? "#38BDF8" : "#475569"} />
+                </View>
+                <View style={styles.actionMeta}>
+                  <Text style={[styles.secondaryActionTitle, { color: colors.textPrimary }]}>
+                    Scan a Document
+                  </Text>
+                  <Text style={[styles.secondaryActionSub, { color: colors.textSecondary }]}>
+                    Lab report or old prescription
+                  </Text>
+                </View>
               </View>
-            </View>
-            <ChevronRight size={20} color={colors.textSecondary} />
-          </TouchableOpacity>
-        </BottomSheetView>
-      </BottomSheetModal>
+              <ChevronRight size={20} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </AnimatedView>
+        </View>
+      </Modal>
     </IntakeActionsContext.Provider>
   );
 }
 
 const styles = StyleSheet.create({
-  toastContainer: {
+  banner: {
     position: "absolute",
     left: 16,
     right: 16,
     zIndex: 50,
     borderRadius: 20,
-    backgroundColor: "#DC2626",
-    padding: 16,
+    borderWidth: 1,
+    padding: 14,
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    elevation: 8,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 14,
+    elevation: 10,
   },
-  toastRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-  },
-  toastContent: {
-    marginLeft: 12,
-    flex: 1,
-  },
-  toastBadge: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.5,
-    color: "#FFFFFF",
-  },
-  toastTitle: {
-    marginTop: 4,
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#FFFFFF",
-  },
-  toastSub: {
-    marginTop: 4,
-    fontSize: 13,
-    lineHeight: 18,
-    color: "rgba(255,255,255,0.85)",
-  },
-  toastActionRow: {
-    marginTop: 14,
-    flexDirection: "row",
-    gap: 8,
-  },
-  toastRejectBtn: {
-    flex: 1,
-    borderRadius: 12,
-    backgroundColor: "rgba(255,255,255,0.2)",
-    paddingVertical: 10,
-    alignItems: "center",
-  },
-  toastRejectText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#FFFFFF",
-  },
-  toastApproveBtn: {
-    flex: 1,
-    borderRadius: 12,
-    backgroundColor: "#FFFFFF",
-    paddingVertical: 10,
-    alignItems: "center",
-  },
-  toastApproveText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#DC2626",
-  },
-  toastCloseBtn: {
-    marginLeft: 8,
-    width: 36,
-    height: 36,
+  bannerRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  bannerIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: "rgba(245, 158, 11, 0.15)",
   },
-  sheetContent: {
+  bannerText: { flex: 1 },
+  bannerTitle: { fontSize: 15, fontWeight: "700" },
+  bannerSub: { fontSize: 13, marginTop: 2 },
+  bannerClose: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
+  bannerActions: { flexDirection: "row", gap: 8, marginTop: 12 },
+  bannerBtn: { flex: 1, borderRadius: 12, paddingVertical: 10, alignItems: "center" },
+  bannerBtnText: { fontSize: 13, fontWeight: "700" },
+  sheetRoot: { flex: 1, justifyContent: "flex-end" },
+  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.5)" },
+  sheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    borderBottomWidth: 0,
     paddingHorizontal: 20,
-    paddingTop: 6,
+    paddingTop: 10,
   },
+  handle: { alignSelf: "center", width: 44, height: 5, borderRadius: 3, marginBottom: 14 },
   sheetTitle: {
     fontSize: 22,
     fontWeight: "700",
     letterSpacing: -0.3,
-  },
-  sheetSub: {
-    marginTop: 4,
-    fontSize: 13,
   },
   primaryActionBtn: {
     marginTop: 18,

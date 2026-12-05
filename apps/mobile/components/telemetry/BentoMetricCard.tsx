@@ -35,7 +35,10 @@ export interface BentoMetricCardProps {
 }
 
 const SLOT_COUNT = 7;
-const EMPTY_HEIGHT = 8;
+/** Bar area height (px). Empty days render as a short dot-capsule. */
+const BAR_AREA = 40;
+const EMPTY_PCT = 10;
+const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -57,25 +60,31 @@ export function relativeDayLabel(key: string): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-function shortDayLabel(key: string): string {
-  const d = parseDateKey(key);
-  if (!d) return "";
-  const rel = relativeDayLabel(key);
-  return rel === "Today" ? "Today" : WEEKDAYS[d.getDay()];
-}
-
+/**
+ * Apple Health-style scaling.
+ * - "zero": value / max — honest magnitude for cumulative metrics (steps, distance, sleep).
+ * - "range": min→max window so small day-to-day vital changes (HR, BP, SpO2,
+ *   glucose) are clearly visible instead of seven near-identical bars.
+ * Returns percentages (0–100); EMPTY_PCT for missing days.
+ */
 function normalizeHeights(values: Array<number | null>, scale: "zero" | "range"): number[] {
-  const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
-  if (valid.length === 0) return values.map(() => EMPTY_HEIGHT);
+  const isValid = (v: number | null): v is number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0;
+  const valid = values.filter(isValid);
+  if (valid.length === 0) return values.map(() => EMPTY_PCT);
   const max = Math.max(...valid);
   const min = Math.min(...valid);
+
   return values.map((v) => {
-    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return EMPTY_HEIGHT;
+    if (!isValid(v)) return EMPTY_PCT;
     if (scale === "range") {
-      if (max === min) return 70;
-      return Math.round(35 + ((v - min) / (max - min)) * 65);
+      const span = max - min;
+      // Effectively flat (< 1.5% variation): show a steady mid-height line.
+      if (span <= max * 0.015) return 62;
+      // Lowest day sits at 22%, highest at 100%: variation fills the full height.
+      return Math.round(22 + ((v - min) / span) * 78);
     }
-    return Math.max(14, Math.round((v / max) * 100));
+    return Math.max(16, Math.round((v / max) * 100));
   });
 }
 
@@ -100,34 +109,40 @@ export function BentoMetricCard({
   const displayValue = isNoData ? "--" : value;
 
   // Build bar slots from real history (preferred) or legacy raw values.
-  const { slots, startLabel, endLabel, hasHistory } = useMemo(() => {
+  const { slots, hasHistory } = useMemo(() => {
     if (history && history.length > 0) {
       const trimmed = history.slice(-SLOT_COUNT);
       const heights = normalizeHeights(trimmed.map((h) => h.value), barScale);
-      const any = trimmed.some((h) => typeof h.value === "number" && h.value > 0);
+      const lastIdx = trimmed.length - 1;
       return {
-        slots: trimmed.map((h, i) => ({
-          height: heights[i],
-          filled: typeof h.value === "number" && h.value > 0,
-          key: h.date,
-        })),
-        startLabel: shortDayLabel(trimmed[0].date),
-        endLabel: shortDayLabel(trimmed[trimmed.length - 1].date),
-        hasHistory: any,
+        slots: trimmed.map((h, i) => {
+          const d = parseDateKey(h.date);
+          return {
+            key: h.date,
+            height: heights[i],
+            filled: typeof h.value === "number" && h.value > 0,
+            isToday: i === lastIdx && relativeDayLabel(h.date) === "Today",
+            letter: d ? DAY_LETTERS[d.getDay()] : "",
+          };
+        }),
+        hasHistory: trimmed.some((h) => typeof h.value === "number" && h.value > 0),
       };
     }
     const raw = (bars ?? ticks ?? []).filter((v) => Number.isFinite(v) && v > 0).slice(-SLOT_COUNT);
     const heights = normalizeHeights(raw, barScale);
-    const padded = Array.from({ length: SLOT_COUNT }, (_, i) => {
-      const idx = i - (SLOT_COUNT - raw.length);
-      return idx >= 0
-        ? { height: heights[idx], filled: true, key: `b-${i}` }
-        : { height: EMPTY_HEIGHT, filled: false, key: `b-${i}` };
-    });
+    const now = new Date();
     return {
-      slots: padded,
-      startLabel: `${SLOT_COUNT}d ago`,
-      endLabel: "Today",
+      slots: Array.from({ length: SLOT_COUNT }, (_, i) => {
+        const idx = i - (SLOT_COUNT - raw.length);
+        const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (SLOT_COUNT - 1 - i));
+        return {
+          key: `b-${i}`,
+          height: idx >= 0 ? heights[idx] : EMPTY_PCT,
+          filled: idx >= 0,
+          isToday: i === SLOT_COUNT - 1,
+          letter: DAY_LETTERS[day.getDay()],
+        };
+      }),
       hasHistory: raw.length > 0,
     };
   }, [history, bars, ticks, barScale]);
@@ -224,43 +239,35 @@ export function BentoMetricCard({
         ) : null}
       </View>
 
-      {/* ── Row 4: 7-Day History Bars (oldest → newest) ── */}
+      {/* ── Row 4: 7-Day Bars (oldest → newest, today emphasised) ── */}
       <View style={styles.barsContainer}>
         <View style={styles.barsRow}>
-          {slots.map((slot) => {
-            const filled = slot.filled;
-            const clamped = filled ? Math.max(12, Math.min(100, slot.height)) : EMPTY_HEIGHT;
-            return (
-              <View
-                key={slot.key}
-                style={[
-                  styles.barTrack,
-                  { backgroundColor: trackBgColor },
-                ]}
-              >
+          {slots.map((slot) => (
+            <View key={slot.key} style={styles.barColumn}>
+              <View style={styles.barArea}>
                 <View
                   style={[
-                    styles.barFill,
+                    styles.barCapsule,
                     {
-                      height: `${clamped}%`,
-                      backgroundColor: filled ? accentColor : trackBgColor,
-                      opacity: filled && isNoData ? 0.55 : 1,
+                      height: `${slot.filled ? Math.min(100, slot.height) : EMPTY_PCT}%`,
+                      backgroundColor: slot.filled ? accentColor : trackBgColor,
+                      opacity: slot.filled ? (slot.isToday ? 1 : isNoData ? 0.3 : 0.42) : 1,
                     },
                   ]}
                 />
               </View>
-            );
-          })}
-        </View>
-
-        {/* Day range indicators for the 7-day history */}
-        <View style={styles.timeIndicatorsRow}>
-          <Text style={[styles.timeLabel, { color: colors.textMuted }]}>
-            {startLabel}
-          </Text>
-          <Text style={[styles.timeLabel, { color: colors.textMuted }]}>
-            {endLabel}
-          </Text>
+              <Text
+                style={[
+                  styles.dayLetter,
+                  slot.isToday
+                    ? { color: accentColor, fontWeight: "800" }
+                    : { color: colors.textMuted },
+                ]}
+              >
+                {slot.letter}
+              </Text>
+            </View>
+          ))}
         </View>
       </View>
     </TouchableOpacity>
@@ -328,30 +335,26 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-end",
     justifyContent: "space-between",
-    height: 32,
     width: "100%",
-    paddingHorizontal: 2,
   },
-  barTrack: {
-    width: 7,
-    height: 32,
-    borderRadius: 3.5,
+  barColumn: {
+    flex: 1,
+    alignItems: "center",
+  },
+  barArea: {
+    height: BAR_AREA,
+    width: "100%",
+    alignItems: "center",
     justifyContent: "flex-end",
-    overflow: "hidden",
   },
-  barFill: {
-    width: 7,
-    borderRadius: 3.5,
+  barCapsule: {
+    width: 8,
+    minHeight: 4,
+    borderRadius: 4,
   },
-  timeIndicatorsRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    width: "100%",
-    marginTop: 4,
-    paddingHorizontal: 2,
-  },
-  timeLabel: {
+  dayLetter: {
+    marginTop: 5,
     fontSize: 9.5,
-    fontWeight: "500",
+    fontWeight: "600",
   },
 });

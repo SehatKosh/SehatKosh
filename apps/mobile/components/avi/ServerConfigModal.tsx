@@ -188,7 +188,7 @@ export function ServerConfigModal({
                 <View style={styles.headerTitleRow}>
                   <Server size={18} color="#3B82F6" />
                   <Text style={[styles.title, { color: colors.textPrimary }]}>
-                    Lab AI & Scribe Server Config
+                    Server Connection
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -209,8 +209,7 @@ export function ServerConfigModal({
                 keyboardShouldPersistTaps="handled"
               >
                 <Text style={[styles.helperText, { color: colors.textSecondary }]}>
-                  Configure campus Wi-Fi or Tailscale VPN endpoints for Avi
-                  MedGemma (:10000) and Scribe Bilingual OCR (:10001).
+                  Only change these if you're testing with your own server.
                 </Text>
 
                 {/* Avi URL */}
@@ -218,7 +217,7 @@ export function ServerConfigModal({
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                   >
-                    Avi MedGemma URL (:10000)
+                    Assistant server
                   </Text>
                   <TextInput
                     value={aviUrl}
@@ -248,7 +247,7 @@ export function ServerConfigModal({
                         { color: colors.textSecondary },
                       ]}
                     >
-                      Scribe OCR URL (:10001)
+                      Scanner server
                     </Text>
                   </View>
                   <TextInput
@@ -279,7 +278,7 @@ export function ServerConfigModal({
                         { color: colors.textSecondary },
                       ]}
                     >
-                      Scribe X-API-Key
+                      Scanner access key
                     </Text>
                   </View>
                   <TextInput
@@ -306,7 +305,7 @@ export function ServerConfigModal({
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                   >
-                    Backend EMR API URL (:8000)
+                    Records server
                   </Text>
                   <TextInput
                     value={apiUrl}
@@ -346,7 +345,7 @@ export function ServerConfigModal({
                             },
                           ]}
                         >
-                          Backend EMR: {apiTestResult.message}
+                          Records: {apiTestResult.message}
                         </Text>
                       </View>
                     )}
@@ -370,7 +369,7 @@ export function ServerConfigModal({
                             },
                           ]}
                         >
-                          Avi:{" "}
+                          Assistant:{" "}
                           {aviTestResult.status === "ready"
                             ? `Ready (${aviTestResult.latencyMs}ms)`
                             : aviTestResult.message}
@@ -401,7 +400,7 @@ export function ServerConfigModal({
                             },
                           ]}
                         >
-                          Scribe:{" "}
+                          Scanner:{" "}
                           {scribeTestResult.ready
                             ? `${scribeTestResult.message} (${scribeTestResult.latencyMs}ms)`
                             : scribeTestResult.message}
@@ -431,7 +430,7 @@ export function ServerConfigModal({
                           { color: colors.textPrimary },
                         ]}
                       >
-                        Test Both
+                        Test
                       </Text>
                     </>
                   )}
@@ -458,7 +457,7 @@ export function ServerConfigModal({
                 <Text
                   style={[styles.resetText, { color: colors.textSecondary }]}
                 >
-                  Reset to Default Lab Endpoints
+                  Reset to defaults
                 </Text>
               </TouchableOpacity>
             </View>

@@ -22,6 +22,7 @@ import { GlobalOverlays } from "../components/GlobalOverlays";
 import { useEffect, useState } from "react";
 import { ThemeProvider, useAppTheme } from "../constants/themeContext";
 import { PatientProvider } from "../context/PatientContext";
+import { ConsentProvider } from "../context/ConsentContext";
 import { migrateLocalStorage } from "../services/storageMigrator";
 import { checkForAppUpdates, type UpdateCheckResult } from "../services/appUpdater";
 import { UpdateAvailableModal } from "../components/UpdateAvailableModal";
@@ -75,6 +76,8 @@ function RootContent() {
               animation: "slide_from_right",
             }}
           />
+          <Stack.Screen name="profile" options={{ animation: "slide_from_right" }} />
+          <Stack.Screen name="doctor-approvals" options={{ animation: "slide_from_right" }} />
           <Stack.Screen
             name="intake/scan-document"
             options={{
@@ -120,7 +123,9 @@ export default function RootLayout() {
           <BottomSheetModalProvider>
             <ThemeProvider>
               <PatientProvider>
-                <RootContent />
+                <ConsentProvider>
+                  <RootContent />
+                </ConsentProvider>
               </PatientProvider>
             </ThemeProvider>
           </BottomSheetModalProvider>

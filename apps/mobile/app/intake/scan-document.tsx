@@ -48,7 +48,7 @@ export default function ScanDocumentScreen() {
   const [scribeHealth, setScribeHealth] = useState<ScribeHealthResult>({
     ready: false,
     warmingUp: false,
-    message: "Checking Scribe OCR...",
+    message: "Checking scanner...",
   });
   const [configVisible, setConfigVisible] = useState(false);
   const insets = useSafeAreaInsets();
@@ -79,10 +79,10 @@ export default function ScanDocumentScreen() {
     setIsCapturing(false);
 
     Alert.alert(
-      "Not Digitized • Saved Offline",
+      "Saved offline",
       `${reason} Your ${
         fileType === "pdf" ? "PDF report" : "document photo"
-      } has been queued safely on your device and will sync automatically on reconnection.`,
+      } is saved on your phone and will upload when you're back online.`,
       [
         {
           text: "View Records",
@@ -171,11 +171,11 @@ export default function ScanDocumentScreen() {
       for (let i = 0; i < pageUris.length; i++) {
         if (pageUris.length > 1) {
           setProgressText(
-            `Page ${i + 1} of ${pageUris.length} — Uploading to Scribe OCR (may take up to 30s)...`
+            `Page ${i + 1} of ${pageUris.length} — Reading document...`
           );
         } else {
           setProgressText(
-            "Uploading to Scribe OCR (may take up to 30s)..."
+            "Reading document..."
           );
         }
 
@@ -190,7 +190,7 @@ export default function ScanDocumentScreen() {
       const stitchedText = pageTexts.join("\n\n");
 
       setProgressStage("structuring");
-      setProgressText("Structuring FHIR & EMR record...");
+      setProgressText("Organizing your record...");
       const structured = await structureScribeText(stitchedText);
 
       setProgressStage("done");
@@ -234,7 +234,7 @@ export default function ScanDocumentScreen() {
       const reason =
         err instanceof Error
           ? err.message
-          : "Scribe OCR service is unreachable.";
+          : "Scanner is offline.";
       await queueOfflineAndNavigate(
         params.originalUri,
         params.isPdf ? "pdf" : "image",
@@ -331,20 +331,20 @@ export default function ScanDocumentScreen() {
   const statusPill = scribeHealth.ready
     ? {
         dot: "#10B981",
-        text: "Scribe OCR Ready",
+        text: "Ready",
         bg: "rgba(16, 185, 129, 0.2)",
         border: "rgba(16, 185, 129, 0.45)",
       }
     : scribeHealth.warmingUp
     ? {
         dot: "#F59E0B",
-        text: "Warming Model (~30s)",
+        text: "Starting up...",
         bg: "rgba(245, 158, 11, 0.2)",
         border: "rgba(245, 158, 11, 0.45)",
       }
     : {
         dot: "#EF4444",
-        text: "Offline — Will Queue",
+        text: "Offline · Saves for later",
         bg: "rgba(239, 68, 68, 0.2)",
         border: "rgba(239, 68, 68, 0.45)",
       };
@@ -478,14 +478,9 @@ export default function ScanDocumentScreen() {
         </View>
       </View>
 
-      {/* 3. Document framing guide + Photo Tips */}
+      {/* 3. Document framing guide */}
       <View className="flex-1 items-center justify-center px-8">
         <View className="w-full aspect-[3/4] rounded-2xl border-2 border-dashed border-white/70" />
-        <View className="mt-4 rounded-2xl bg-black/60 px-4 py-2.5">
-          <Text className="text-center text-xs font-semibold text-white">
-            Flat surface · Even lighting · Parallel angle · 1 page per photo
-          </Text>
-        </View>
       </View>
 
       {/* 4. Bottom Controls — Gallery, Take Photo (Shutter), Upload PDF */}

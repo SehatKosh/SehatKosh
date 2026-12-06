@@ -27,6 +27,10 @@ import { TelemetrySyncModal } from "../../components/telemetry/TelemetrySyncModa
 import {
   DailyTelemetrySummary,
   TELEMETRY_HISTORY_DAYS,
+  TELEMETRY_LIMITS,
+  TELEMETRY_PROVENANCE_LABEL,
+  TelemetryMetric,
+  formatLastUpdated,
   toLocalDateKey,
 } from "../../services/telemetryService";
 
@@ -119,12 +123,21 @@ export default function ActivityScreen() {
    * Resolves what a card shows: today's live value if present, otherwise the
    * most recent saved reading with its date ("Yesterday", "Dec 4").
    */
+  const provenanceTag = telemetry.provenance
+    ? TELEMETRY_PROVENANCE_LABEL[telemetry.provenance]
+    : null;
   const resolveDisplay = (
     liveValue: string | null,
     pick: Pick,
-    formatDay: (d: Day) => string | null
+    formatDay: (d: Day) => string | null,
+    metric?: TelemetryMetric
   ): { value: string; sublabel: string; isToday: boolean; hasValue: boolean } => {
-    if (liveValue) return { value: liveValue, sublabel: "Today", isToday: true, hasValue: true };
+    if (liveValue) {
+      const updated = metric ? formatLastUpdated(telemetry.measuredAt?.[metric]) : null;
+      const base = updated ?? "Today";
+      const sublabel = provenanceTag ? `${base} · ${provenanceTag}` : base;
+      return { value: liveValue, sublabel, isToday: true, hasValue: true };
+    }
     const latest = latestSaved(pick);
     if (latest) {
       const formatted = formatDay(latest.day);
@@ -167,24 +180,38 @@ export default function ActivityScreen() {
   const hrDisplay = resolveDisplay(
     telemetry.restingHr !== null ? String(telemetry.restingHr) : null,
     pickHr,
-    fmtHrDay
+    fmtHrDay,
+    "heartRate"
   );
   const spo2Display = resolveDisplay(
     telemetry.spo2 !== null ? String(telemetry.spo2) : null,
     pickSpo2,
-    fmtSpo2Day
+    fmtSpo2Day,
+    "spo2"
   );
-  const bpDisplay = resolveDisplay(telemetry.bloodPressure || null, pickSys, fmtBpDay);
-  const sleepDisplay = resolveDisplay(telemetry.sleepDuration || null, pickSleepH, fmtSleepDay);
+  const bpDisplay = resolveDisplay(
+    telemetry.bloodPressure || null,
+    pickSys,
+    fmtBpDay,
+    "bloodPressure"
+  );
+  const sleepDisplay = resolveDisplay(
+    telemetry.sleepDuration || null,
+    pickSleepH,
+    fmtSleepDay,
+    "sleep"
+  );
   const distDisplay = resolveDisplay(
     telemetry.distanceKm > 0 ? String(telemetry.distanceKm) : null,
     pickDist,
-    fmtDistDay
+    fmtDistDay,
+    "steps"
   );
   const glucDisplay = resolveDisplay(
     telemetry.glucoseMgDl !== null ? String(telemetry.glucoseMgDl) : null,
     pickGluc,
-    fmtGlucDay
+    fmtGlucDay,
+    "glucose"
   );
 
   const hrHistory = historyPoints(pickHr, telemetry.restingHr);
@@ -332,10 +359,15 @@ export default function ActivityScreen() {
       if (!match) {
         throw new Error("Enter blood pressure as systolic/diastolic, e.g. 120/80.");
       }
-      await logManualVitalReading({
-        systolicBp: Number(match[1]),
-        diastolicBp: Number(match[2]),
-      });
+      const sys = Number(match[1]);
+      const dia = Number(match[2]);
+      const L = TELEMETRY_LIMITS;
+      if (sys < L.systolicBp.min || sys > L.systolicBp.max || dia < L.diastolicBp.min || dia > L.diastolicBp.max) {
+        throw new Error(
+          `BP must be ${L.systolicBp.min}-${L.systolicBp.max} / ${L.diastolicBp.min}-${L.diastolicBp.max} mmHg.`
+        );
+      }
+      await logManualVitalReading({ systolicBp: sys, diastolicBp: dia });
       setSelectedMetric(null);
       return;
     }
@@ -346,7 +378,7 @@ export default function ActivityScreen() {
     }
 
     if (id === "hr") await logManualVitalReading({ restingHr: Math.round(num) });
-    else if (id === "spo2") await logManualVitalReading({ spo2: Math.min(100, Math.round(num)) });
+    else if (id === "spo2") await logManualVitalReading({ spo2: Math.round(num) });
     else if (id === "glucose") await logManualVitalReading({ bloodGlucose: Math.round(num) });
     else if (id === "steps") await logManualVitalReading({ steps: Math.round(num) });
     setSelectedMetric(null);
@@ -362,16 +394,31 @@ export default function ActivityScreen() {
 
   const platformName = Platform.OS === "ios" ? "Apple Health" : "Health Connect";
 
+  const conn = telemetry.connectionState;
   const syncPillText = isSyncing
     ? "Syncing..."
+    : conn === "error"
+    ? "Sync error"
+    : conn === "unavailable"
+    ? "Unavailable"
+    : conn === "denied"
+    ? "Denied"
+    : conn === "partial_grant"
+    ? "Partial access"
+    : conn === "connected_no_data"
+    ? "No data yet"
     : isHealthConnected
     ? platformName
+    : conn === "needs_permission"
+    ? "Grant access"
     : hasEverConnected
     ? "Disconnected"
     : "Connect Watch";
 
   const syncPillColor = isSyncing
     ? "#38BDF8"
+    : conn === "error"
+    ? "#EF4444"
     : isHealthConnected
     ? "#10B981"
     : "#F59E0B";

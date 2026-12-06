@@ -27,6 +27,9 @@ import {
   openHealthSettings,
   openAppSettings,
   isRunningInExpoGo,
+  TELEMETRY_PROVENANCE_LABEL,
+  TELEMETRY_STATE_TEXT,
+  formatLastUpdated,
 } from "../../services/telemetryService";
 
 interface TelemetrySyncModalProps {
@@ -56,6 +59,28 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
 
   const platformName = Platform.OS === "android" ? "Google Health Connect" : "Apple Health";
   const inExpoGo = isRunningInExpoGo();
+  const connState = telemetry.connectionState;
+  const isError = connState === "error";
+  const statusLabel = connState
+    ? TELEMETRY_STATE_TEXT[connState]
+    : isHealthConnected
+    ? "Connected"
+    : "Not connected";
+  const statusColor = isError
+    ? "#EF4444"
+    : connState === "connected_with_data"
+    ? "#10B981"
+    : isHealthConnected
+    ? "#38BDF8"
+    : "#F59E0B";
+  const provenanceLabel = telemetry.provenance
+    ? TELEMETRY_PROVENANCE_LABEL[telemetry.provenance]
+    : null;
+  const latestMeasured = Object.values(telemetry.measuredAt ?? {})
+    .filter((v): v is string => !!v)
+    .sort()
+    .pop();
+  const lastUpdated = formatLastUpdated(latestMeasured);
 
   return (
     <Modal
@@ -98,7 +123,7 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
                       Wearable Telemetry
                     </Text>
                     <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-                      {isHealthConnected ? `Synced with ${platformName}` : "Not Connected"}
+                      {statusLabel}
                     </Text>
                   </View>
                 </View>
@@ -132,17 +157,28 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
                     <View
                       style={[
                         styles.statusDot,
-                        { backgroundColor: isHealthConnected ? "#10B981" : "#F59E0B" },
+                        { backgroundColor: statusColor },
                       ]}
                     />
                     <Text style={[styles.statusText, { color: colors.textPrimary }]}>
-                      {isHealthConnected ? "Live Telemetry Active" : "Pair Your Smartwatch"}
+                      {statusLabel}
+                      {provenanceLabel ? ` · ${provenanceLabel}` : ""}
                     </Text>
                   </View>
                   <Text style={[styles.statusDesc, { color: colors.textSecondary }]}>
-                    {isHealthConnected
-                      ? `Last synchronized: ${telemetry.lastSyncedAt || "Today"}. Health vitals and activity trends are up-to-date.`
-                      : `Connect SehatKosh to ${platformName} to automatically receive vitals from your smartwatch and phone sensors.`}
+                    {isError
+                      ? `Error: ${telemetry.connectionError || "unknown"}. Showing saved data.`
+                      : connState === "unavailable"
+                      ? `Install or update ${platformName} to sync wearable data.`
+                      : connState === "denied"
+                      ? `Access was denied. Allow it in ${platformName} settings.`
+                      : connState === "partial_grant"
+                      ? `Some metrics are not shared. Allow all in ${platformName} settings.`
+                      : connState === "connected_no_data"
+                      ? `No records found in ${platformName} for the last 7 days.`
+                      : isHealthConnected
+                      ? lastUpdated || `Last synced: ${telemetry.lastSyncedAt || "--"}`
+                      : `Connect SehatKosh to ${platformName} to receive vitals from your watch and phone.`}
                   </Text>
                 </View>
 

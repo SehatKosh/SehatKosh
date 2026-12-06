@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.database import get_db
 from app.main import app
 from app.models.base import Base
+from app.models.profile import Profile
 from app.modules.telemetry.interface import TelemetryProcessor
 from app.modules.telemetry.registry import get_telemetry_adapter
 
@@ -26,6 +27,7 @@ async def db_client():
 
     app.dependency_overrides[get_db] = _override_db
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        ac.session_maker = session_maker
         yield ac
     app.dependency_overrides.clear()
     await engine.dispose()
@@ -84,7 +86,13 @@ async def test_daily_telemetry_upsert_and_summary(db_client: AsyncClient):
     assert res2.json()["vitals_snapshot"]["steps"] == 4200
     assert res2.json()["vitals_snapshot"]["systolic_bp"] == 122
 
-    summary = await db_client.get(f"/api/v1/telemetry/{pid}/summary?days=7")
+    # Summary is identity-guarded: caller must be this patient's canonical profile.
+    async with db_client.session_maker() as session:
+        session.add(Profile(id=uuid.UUID(pid), display_name="Telemetry Patient", role="patient"))
+        await session.commit()
+    summary = await db_client.get(
+        f"/api/v1/telemetry/{pid}/summary?days=7", headers={"X-Patient-Id": pid}
+    )
     assert summary.status_code == 200
     body = summary.json()
     assert body["days_recorded"] == 1

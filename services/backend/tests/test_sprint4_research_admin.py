@@ -24,6 +24,7 @@ from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.user import User
 from app.services.anonymizer import bin_age, sanitize_patient_record
 
@@ -56,6 +57,7 @@ ADMIN_3_UUID = UUID("22222222-2222-2222-2222-222222222223")
 
 PATIENT_1_UUID = UUID("33333333-3333-3333-3333-333333333331")
 PATIENT_2_UUID = UUID("33333333-3333-3333-3333-333333333332")
+RESEARCHER_UUID = UUID("44444444-4444-4444-4444-444444444441")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -90,6 +92,11 @@ async def setup_test_db():
             role="super-admin",
         )
         session.add_all([admin1, admin2, admin3])
+        session.add(Profile(
+            id=RESEARCHER_UUID,
+            display_name="Test Researcher",
+            role="researcher",
+        ))
 
         p1 = PatientProfile(
             id=PATIENT_1_UUID,

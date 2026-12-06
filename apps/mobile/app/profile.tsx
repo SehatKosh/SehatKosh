@@ -1,13 +1,19 @@
 import { useRef, useState } from "react";
-import { Droplets, HeartPulse, IdCard, Pill, Plus, Weight } from "lucide-react-native";
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { Check, Droplets, HeartPulse, IdCard, Pill, Plus, Trash2, Weight } from "lucide-react-native";
+import {
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Allergy, AllergyModal, AllergyModalHandle } from "../components/AllergyModal";
+import { AllergyModal, AllergyModalHandle } from "../components/AllergyModal";
 import { ScreenHeader } from "../components/ScreenHeader";
 import { usePatient } from "../context/PatientContext";
 import { useTheme } from "../context/ThemeContext";
-
-type AllergyItem = Allergy & { id: string };
 
 /** Strip coding-system suffixes like "(ICD-10: I10)" for display. */
 const plainCondition = (c: string) => c.replace(/\s*\(ICD-?10:[^)]*\)/i, "").trim();
@@ -15,13 +21,37 @@ const plainCondition = (c: string) => c.replace(/\s*\(ICD-?10:[^)]*\)/i, "").tri
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient } = usePatient();
+  const { patient, updateProfileHealth } = usePatient();
   const allergyModalRef = useRef<AllergyModalHandle>(null);
+  const allergies = patient.allergyDetails;
 
-  const [allergies, setAllergies] = useState<AllergyItem[]>([
-    { id: "a1", allergen: "Penicillin", reaction: "Severe reaction", severity: "Severe" },
-    { id: "a2", allergen: "Sulfa Drugs", reaction: "Skin rash", severity: "Moderate" },
-  ]);
+  const [editingWeight, setEditingWeight] = useState(false);
+  const [weightDraft, setWeightDraft] = useState("");
+
+  const startWeightEdit = () => {
+    setWeightDraft(patient.weightKg != null ? String(patient.weightKg) : "");
+    setEditingWeight(true);
+  };
+
+  const saveWeight = async () => {
+    const trimmed = weightDraft.trim().replace(",", ".");
+    if (!trimmed) {
+      await updateProfileHealth({ weightKg: null });
+      setEditingWeight(false);
+      return;
+    }
+    const kg = Number(trimmed);
+    if (!Number.isFinite(kg) || kg < 1 || kg > 500) {
+      Alert.alert("Invalid weight", "Enter a weight between 1 and 500 kg.");
+      return;
+    }
+    await updateProfileHealth({ weightKg: Math.round(kg * 10) / 10 });
+    setEditingWeight(false);
+  };
+
+  const removeAllergy = (id: string) => {
+    updateProfileHealth({ allergies: allergies.filter((a) => a.id !== id) }).catch(() => {});
+  };
 
   const accent = colors.tabBarActive;
   const cardStyle = { backgroundColor: colors.surface, borderColor: colors.border };
@@ -65,7 +95,41 @@ export default function ProfileScreen() {
 
         <View style={styles.statRow}>
           <Stat icon={<Droplets size={18} color="#EF4444" />} label="Blood type" value={patient.bloodGroup} />
-          <Stat icon={<Weight size={18} color="#3B82F6" />} label="Weight" value="74.5 kg" />
+          {editingWeight ? (
+            <View style={[styles.stat, cardStyle]}>
+              <Weight size={18} color="#3B82F6" />
+              <Text style={[styles.statLabel, { color: colors.textSecondary }]}>Weight (kg)</Text>
+              <View style={styles.weightEditRow}>
+                <TextInput
+                  value={weightDraft}
+                  onChangeText={setWeightDraft}
+                  keyboardType="decimal-pad"
+                  placeholder="e.g. 70"
+                  placeholderTextColor={colors.textSecondary}
+                  autoFocus
+                  returnKeyType="done"
+                  onSubmitEditing={saveWeight}
+                  style={[styles.weightInput, { color: colors.textPrimary, borderColor: colors.border }]}
+                />
+                <TouchableOpacity onPress={saveWeight} accessibilityLabel="Save weight" hitSlop={8}>
+                  <Check size={18} color={accent} />
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={{ flex: 1 }}
+              activeOpacity={0.7}
+              onPress={startWeightEdit}
+              accessibilityLabel="Edit weight"
+            >
+              <Stat
+                icon={<Weight size={18} color="#3B82F6" />}
+                label="Weight · tap to edit"
+                value={patient.weightKg != null ? `${patient.weightKg} kg` : "Add"}
+              />
+            </TouchableOpacity>
+          )}
         </View>
         <View style={[styles.card, styles.idRow, cardStyle]}>
           <IdCard size={18} color={colors.textSecondary} />
@@ -85,6 +149,11 @@ export default function ProfileScreen() {
             <Text style={[styles.addText, { color: accent }]}>Add</Text>
           </TouchableOpacity>
         </View>
+        {allergies.length === 0 && (
+          <Text style={[styles.muted, { color: colors.textSecondary, marginBottom: 10 }]}>
+            No allergies recorded.
+          </Text>
+        )}
         {allergies.map((a) => {
           const severe = a.severity === "Severe";
           const tone = severe ? "#EF4444" : "#D97706";
@@ -109,6 +178,13 @@ export default function ProfileScreen() {
                 ) : null}
               </View>
               <Text style={[styles.badge, { color: tone }]}>{a.severity}</Text>
+              <TouchableOpacity
+                onPress={() => removeAllergy(a.id)}
+                hitSlop={8}
+                accessibilityLabel={`Remove ${a.allergen}`}
+              >
+                <Trash2 size={16} color={colors.textSecondary} />
+              </TouchableOpacity>
             </View>
           );
         })}
@@ -134,6 +210,9 @@ export default function ProfileScreen() {
         <Text style={[styles.section, styles.sectionSpaced, { color: colors.textSecondary }]}>
           Medications
         </Text>
+        {patient.activeMedications.length === 0 && (
+          <Text style={[styles.muted, { color: colors.textSecondary }]}>No medications recorded.</Text>
+        )}
         {patient.activeMedications.map((m) => (
           <View key={m.name} style={[styles.card, styles.listRow, cardStyle]}>
             <Pill size={18} color={accent} />
@@ -152,7 +231,11 @@ export default function ProfileScreen() {
 
       <AllergyModal
         ref={allergyModalRef}
-        onSave={(a) => setAllergies((prev) => [...prev, { ...a, id: String(Date.now()) }])}
+        onSave={(a) =>
+          updateProfileHealth({
+            allergies: [...allergies, { ...a, id: String(Date.now()) }],
+          }).catch(() => Alert.alert("Not saved", "Could not save the allergy on this device."))
+        }
       />
     </View>
   );
@@ -195,4 +278,12 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 14, fontWeight: "600" },
   rowSub: { fontSize: 12, marginTop: 2 },
   badge: { fontSize: 12, fontWeight: "700" },
+  weightEditRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  weightInput: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: "700",
+    borderBottomWidth: 1,
+    paddingVertical: 2,
+  },
 });

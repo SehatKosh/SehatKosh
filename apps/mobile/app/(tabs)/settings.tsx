@@ -15,7 +15,9 @@ import {
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -26,6 +28,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useState } from "react";
 import { router } from "expo-router";
 import Constants from "expo-constants";
+import * as FileSystem from "expo-file-system/legacy";
 import { ThemeMode, useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
 import { telemetryStatusLabel } from "../../services/telemetryService";
@@ -165,6 +168,11 @@ export default function SettingsScreen() {
     connectHealth,
     disconnectHealth,
     logout,
+    profile,
+    encounters,
+    dailyRollup,
+    sevenDayBaseline,
+    telemetryShareSummary,
   } = usePatient();
   const healthStatus = telemetryStatusLabel({
     conn: telemetry.connectionState,
@@ -189,6 +197,61 @@ export default function SettingsScreen() {
       : activeDoctors > 0
       ? `${activeDoctors} doctor${activeDoctors > 1 ? "s" : ""} can view your records`
       : "No one has access";
+
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleExportHealthRecord = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      const exportedAt = new Date().toISOString();
+      const record = {
+        format: "sehatkosh.health-record.v1",
+        exportedAt,
+        profile: profile ? { id: profile.id, displayName: profile.display_name, role: profile.role } : null,
+        patient,
+        healthSummary: {
+          telemetry,
+          sevenDayBaseline,
+          dailyRollup,
+          summaryText: telemetryShareSummary,
+        },
+        records: encounters.map(({ attachment, ...rest }) => ({
+          ...rest,
+          attachment: attachment
+            ? { fileName: attachment.fileName, mimeType: attachment.mimeType }
+            : null,
+        })),
+      };
+      const json = JSON.stringify(record, null, 2);
+      const dir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory;
+      if (!dir) throw new Error("No writable storage available on this device.");
+      const safeName = (patient.fullName || "patient").replace(/[^a-z0-9]+/gi, "_");
+      const fileUri = `${dir}SehatKosh_${safeName}_${exportedAt.slice(0, 10)}.json`;
+      await FileSystem.writeAsStringAsync(fileUri, json, {
+        encoding: FileSystem.EncodingType.UTF8,
+      });
+      const result = await Share.share(
+        Platform.OS === "ios"
+          ? { url: fileUri, title: "SehatKosh Health Record" }
+          : { message: json, title: "SehatKosh Health Record" },
+        { dialogTitle: "Share health record", subject: "SehatKosh Health Record" }
+      );
+      if (result.action !== Share.dismissedAction) {
+        Alert.alert(
+          "Health record ready",
+          `${encounters.length} record${encounters.length === 1 ? "" : "s"} exported.\nSaved to: ${fileUri}`
+        );
+      }
+    } catch (err) {
+      Alert.alert(
+        "Export failed",
+        err instanceof Error ? err.message : "Could not export your health record."
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const handleCheckUpdates = async () => {
     setIsCheckingUpdate(true);
@@ -302,13 +365,16 @@ export default function SettingsScreen() {
           <SettingRow
             icon={<Download size={19} color={colors.textSecondary} />}
             title="Download Health Record"
-            detail="Save a shareable copy of your medical history"
+            detail={isExporting ? "Preparing export…" : "Save a shareable copy of your medical history"}
             isLast
             onPress={() =>
               Alert.alert(
                 "Download Health Record",
                 "We'll prepare a copy of your medical history that you can share with any hospital.",
-                [{ text: "Cancel", style: "cancel" }, { text: "Download" }]
+                [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Download", onPress: () => void handleExportHealthRecord() },
+                ]
               )
             }
           />

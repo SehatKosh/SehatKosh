@@ -39,6 +39,13 @@ import {
 } from "../services/recordSyncQueue";
 import { migrateLocalStorage } from "../services/storageMigrator";
 import {
+  allergiesFromNames,
+  loadProfileHealth,
+  saveProfileHealth,
+  type StoredAllergy,
+  type StoredProfileHealth,
+} from "../services/profileHealthStore";
+import {
   buildTelemetryShareSummary,
   computeSevenDayBaseline,
   DailyTelemetrySummary,
@@ -69,6 +76,9 @@ export interface PatientRecord {
   uhid: string;
   bloodGroup: string;
   allergies: string[];
+  /** Detailed allergy rows (reaction/severity) persisted per profile. */
+  allergyDetails: StoredAllergy[];
+  weightKg: number | null;
   chronicConditions: string[];
   activeMedications: Array<{
     name: string;
@@ -142,6 +152,8 @@ export interface PatientContextType {
     steps?: number | null;
   }) => Promise<void>;
   refreshRecords: () => Promise<void>;
+  /** Persist personal health details for the active profile (survives restart). */
+  updateProfileHealth: (partial: StoredProfileHealth) => Promise<void>;
 }
 
 export const UNIFIED_PATIENT: PatientRecord = {
@@ -154,6 +166,11 @@ export const UNIFIED_PATIENT: PatientRecord = {
   uhid: "SK-2026-0553",
   bloodGroup: "O+",
   allergies: ["Penicillin", "Sulfa Drugs"],
+  allergyDetails: [
+    { id: "a1", allergen: "Penicillin", reaction: "Severe reaction", severity: "Severe" },
+    { id: "a2", allergen: "Sulfa Drugs", reaction: "Skin rash", severity: "Moderate" },
+  ],
+  weightKg: null,
   chronicConditions: [
     "Stage 1 Essential Hypertension (ICD-10: I10)",
     "Reactive Airway Component (Mild)",
@@ -206,8 +223,28 @@ function patientFromProfile(p: ActiveProfile | null): PatientRecord {
     uhid: "—",
     bloodGroup: "—",
     allergies: [],
+    allergyDetails: [],
+    weightKg: null,
     chronicConditions: [],
     activeMedications: [],
+  };
+}
+
+/** Overlay persisted per-profile health details onto a patient record. */
+function applyStoredHealth(base: PatientRecord, h: StoredProfileHealth): PatientRecord {
+  const d = h.demographics ?? {};
+  const allergyDetails = h.allergies ?? base.allergyDetails;
+  return {
+    ...base,
+    age: d.age ?? base.age,
+    gender: (d.gender as PatientRecord["gender"]) || base.gender,
+    bloodGroup: d.bloodGroup || base.bloodGroup,
+    uhid: d.uhid || base.uhid,
+    allergyDetails,
+    allergies: allergyDetails.map((a) => a.allergen),
+    weightKg: h.weightKg !== undefined ? h.weightKg : base.weightKg,
+    chronicConditions: h.conditions ?? base.chronicConditions,
+    activeMedications: h.medications ?? base.activeMedications,
   };
 }
 
@@ -241,6 +278,7 @@ const PatientContext = createContext<PatientContextType>({
   syncTelemetryNow: async () => {},
   logManualVitalReading: async () => {},
   refreshRecords: async () => {},
+  updateProfileHealth: async () => {},
 });
 
 export function PatientProvider({ children }: { children: React.ReactNode }) {
@@ -407,19 +445,31 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
     if (!activeId) return;
     refreshRecords();
     let cancelled = false;
-    getProfileDetail(activeId)
-      .then((d) => {
+    (async () => {
+      const stored = await loadProfileHealth(activeId);
+      if (cancelled || profileRef.current?.id !== activeId) return;
+      setPatient((prev) => applyStoredHealth(prev, stored));
+      try {
+        const d = await getProfileDetail(activeId);
         if (cancelled || profileRef.current?.id !== activeId) return;
-        setPatient((prev) => ({
-          ...prev,
-          age: d.age ?? prev.age,
-          gender: (d.gender as PatientRecord["gender"]) || prev.gender,
-          bloodGroup: d.blood_group || prev.bloodGroup,
-          allergies: d.allergies?.length ? d.allergies : prev.allergies,
-          uhid: d.mrn || prev.uhid,
-        }));
-      })
-      .catch(() => {});
+        const demographics = {
+          age: d.age ?? undefined,
+          gender: d.gender || undefined,
+          bloodGroup: d.blood_group || undefined,
+          uhid: d.mrn || undefined,
+        };
+        // Server demographics win; locally edited allergies win over server names.
+        const patch: StoredProfileHealth = { demographics };
+        if (!stored.allergies && d.allergies?.length) {
+          patch.allergies = allergiesFromNames(d.allergies);
+        }
+        const merged = await saveProfileHealth(activeId, patch);
+        if (cancelled || profileRef.current?.id !== activeId) return;
+        setPatient((prev) => applyStoredHealth(prev, merged));
+      } catch {
+        // offline: stored details already applied
+      }
+    })();
     const unsubChanges = onLocalRecordsChanged((pid) => {
       if (pid === profileRef.current?.id) showLocal(pid);
     });
@@ -438,9 +488,13 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
   }, [activeId, refreshRecords, showLocal]);
 
   const syncTelemetryNow = useCallback(async () => {
+    const owner = profileRef.current;
+    if (!owner) return;
+    const stale = () => profileRef.current?.id !== owner.id;
     setIsSyncing(true);
     try {
       const snap = await fetchLiveTelemetry();
+      if (stale()) return;
       setTelemetry((prev) => ({
         ...prev,
         steps: snap.steps,
@@ -467,6 +521,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
 
       // Load 30-day rolling summaries & compute 7-day baseline
       const rollup = await getDailyTelemetryRollup();
+      if (stale()) return;
       setDailyRollup(rollup);
       const baseline = computeSevenDayBaseline(rollup);
       setSevenDayBaseline(baseline);
@@ -475,15 +530,19 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
       setHasEverConnected(ever);
 
       // Throttled background sync to FastAPI EMR backend (never sync Demo Baseline)
-      if (rollup.length > 0 && rollup[0].source !== "Demo Baseline") {
-        syncDailySummaryToEmr(patient.id, rollup[0]).catch(() => {});
+      if (
+        owner.role === "patient" &&
+        rollup.length > 0 &&
+        rollup[0].source !== "Demo Baseline"
+      ) {
+        syncDailySummaryToEmr(owner.id, rollup[0]).catch(() => {});
       }
     } catch (err) {
       console.warn("[PatientContext] Failed to sync telemetry:", err);
     } finally {
       setIsSyncing(false);
     }
-  }, [patient.id]);
+  }, []);
 
   const connectHealth = async (): Promise<boolean> => {
     setIsSyncing(true);
@@ -522,7 +581,10 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
       bloodGlucose?: number | null;
       steps?: number | null;
     }) => {
-      const { snapshot, rollup } = await logManualVitals(patient.id, input);
+      const owner = profileRef.current?.id;
+      if (!owner) throw new Error("Select a profile before logging vitals.");
+      const { snapshot, rollup } = await logManualVitals(owner, input);
+      if (profileRef.current?.id !== owner) return;
       setHasEverConnected(true);
       setTelemetry((prev) => ({
         ...prev,
@@ -542,15 +604,27 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
       setDailyRollup(rollup);
       setSevenDayBaseline(computeSevenDayBaseline(rollup));
     },
-    [patient.id]
+    []
   );
+
+  const updateProfileHealth = useCallback(async (partial: StoredProfileHealth) => {
+    const owner = profileRef.current?.id;
+    if (!owner) return;
+    const merged = await saveProfileHealth(owner, partial);
+    if (profileRef.current?.id !== owner) return;
+    setPatient((prev) => applyStoredHealth(prev, merged));
+  }, []);
 
   const updateTelemetry = (partial: Partial<PatientTelemetry>) => {
     setTelemetry((prev) => ({ ...prev, ...partial }));
   };
 
-  // Initial load
+  // Per-profile telemetry: clear previous profile's state, then reload from this profile's keys.
   useEffect(() => {
+    setTelemetry(UNIFIED_TELEMETRY);
+    setDailyRollup([]);
+    setSevenDayBaseline(DEFAULT_7D_BASELINE);
+    if (!activeId) return;
     let mounted = true;
     (async () => {
       const [connected, ever] = await Promise.all([
@@ -566,7 +640,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [syncTelemetryNow]);
+  }, [activeId, syncTelemetryNow]);
 
   // Foreground Auto-Sync (When returning from Samsung Health or Health Connect)
   useEffect(() => {
@@ -614,6 +688,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         syncTelemetryNow,
         logManualVitalReading,
         refreshRecords,
+        updateProfileHealth,
       }}
     >
       {children}

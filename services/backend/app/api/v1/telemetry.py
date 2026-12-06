@@ -1,8 +1,8 @@
 from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_telemetry_processor
+from app.core.identity import require_profile
+from app.core.security import require_active_consent
+from app.models.profile import Profile
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
 from app.modules.telemetry.interface import TelemetryProcessor
@@ -185,7 +188,16 @@ async def get_telemetry_summary(
     patient_id: UUID,
     days: int = Query(default=7, ge=1, le=90),
     db: AsyncSession = Depends(get_db),
+    actor: Profile = Depends(require_profile("patient", "doctor")),
 ) -> TelemetrySummaryResponse:
+    if actor.role == "patient":
+        if actor.id != patient_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Patients may only view their own telemetry")
+    else:
+        # Doctor: requires an active (or break-glass) consent grant; raises 403 otherwise.
+        await require_active_consent(
+            patient_id=patient_id, physician_id=None, x_patient_id=None, db=db, x_physician_id=actor.id
+        )
     cutoff = date.today() - timedelta(days=days - 1)
     res = await db.execute(
         select(ClinicalEncounter)

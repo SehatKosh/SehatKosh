@@ -14,6 +14,7 @@ from app.api.v1.facilities import router as facilities_router
 from app.api.v1.clinical import router as clinical_router
 from app.api.v1.ingestion import router as ingestion_router
 from app.api.v1.attachments import router as attachments_router
+from app.api.v1.profiles import router as profiles_router
 from app.core.config import settings
 from app.models.prescription import HealthResponse
 
@@ -34,6 +35,7 @@ router.include_router(chat_router)
 router.include_router(clinical_router)
 router.include_router(ingestion_router)
 router.include_router(attachments_router)
+router.include_router(profiles_router)
 
 
 @router.get(

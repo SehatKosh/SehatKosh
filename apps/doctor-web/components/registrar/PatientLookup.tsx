@@ -1,14 +1,15 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Search, User, Phone, AlertCircle, X, CheckCircle2, Clock, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { MOCK_PATIENTS, getOnDutyDoctors, type Patient } from "@/lib/mockData";
-import { searchPatientByCnic } from "@/lib/api-client";
+import type { Patient } from "@/lib/mockData";
+import { searchPatientByCnic, type PatientDemographics } from "@/lib/api-client";
+import { ApiError, errorMessage, fetchDoctorProfiles, type SessionProfile } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 interface PatientLookupProps {
-  onDispatch: (patient: Patient, doctorId: string, duration: string) => void;
+  onDispatch: (patient: Patient, doctorId: string, doctorName: string) => void;
   onNewPatient?: () => void;
 }
 
@@ -17,16 +18,6 @@ function detectFormat(v: string): string {
   if (/^03\d{2}-\d{7}$/.test(v) || /^03\d{9}$/.test(v)) return "phone";
   if (/^SK-\d{4}-[A-Z]$/i.test(v)) return "mrn";
   return "unknown";
-}
-
-function maskCnic(cnic: string) {
-  const parts = cnic.split("-");
-  if (parts.length === 3) return `${parts[0]}-*******-${parts[2]}`;
-  return cnic.slice(0, 5) + "-*******-" + cnic.slice(-1);
-}
-
-function maskPhone(phone: string) {
-  return phone.slice(0, 4) + "-***" + phone.slice(-4);
 }
 
 function formatCnicMaskInput(value: string): string {
@@ -44,20 +35,27 @@ function formatCnicMaskInput(value: string): string {
 export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<Patient | null>(null);
+  const [demo, setDemo] = useState<PatientDemographics | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [lookupError, setLookupError] = useState("");
   const [loading, setLoading] = useState(false);
   const [selectedDoctor, setSelectedDoctor] = useState("");
-  const [selectedRoom, setSelectedRoom] = useState("");
-  const [duration, setDuration] = useState("4h");
   const [timeSlot, setTimeSlot] = useState("immediate");
+  const [doctors, setDoctors] = useState<SessionProfile[]>([]);
+  const [doctorsError, setDoctorsError] = useState("");
 
-  const onDutyDoctors = getOnDutyDoctors();
+  useEffect(() => {
+    fetchDoctorProfiles()
+      .then(setDoctors)
+      .catch((err) => setDoctorsError(errorMessage(err)));
+  }, []);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
     setLoading(true);
     setNotFound(false);
+    setLookupError("");
 
     try {
       const data = await searchPatientByCnic(query.trim());
@@ -85,27 +83,30 @@ export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) 
           lastEncounterReason: "Consultation Request",
           activeDrugCount: 0,
           hasContraindication: false,
-          accessStatus: "active",
-          accessExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          // No grant yet — expiry is set by the server when the patient approves.
+          accessStatus: "pending",
+          accessExpiresAt: "",
           vitalsStatus: "normal",
           lastHR: 75,
           lastSpO2: 98,
         };
 
         setResult(mappedPatient);
+        setDemo(data);
         setNotFound(false);
-        if (onDutyDoctors[0]) {
-          setSelectedDoctor(onDutyDoctors[0].id);
-          setSelectedRoom(onDutyDoctors[0].roomNumber ?? "");
-        }
+        if (doctors[0]) setSelectedDoctor(doctors[0].id);
       } else {
         setResult(null);
         setNotFound(true);
       }
     } catch (err) {
-      console.warn("Patient lookup failed:", err);
       setResult(null);
-      setNotFound(true);
+      setDemo(null);
+      if (err instanceof ApiError && err.status === 404) {
+        setNotFound(true);
+      } else {
+        setLookupError(errorMessage(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -114,18 +115,15 @@ export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) 
   const handleClear = () => {
     setQuery("");
     setResult(null);
+    setDemo(null);
     setNotFound(false);
+    setLookupError("");
   };
 
   const handleDispatch = () => {
     if (!result || !selectedDoctor) return;
-    onDispatch(result, selectedDoctor, duration);
-  };
-
-  const handleDoctorChange = (doctorId: string) => {
-    setSelectedDoctor(doctorId);
-    const doc = onDutyDoctors.find((d) => d.id === doctorId);
-    setSelectedRoom(doc?.roomNumber ?? "");
+    const doc = doctors.find((d) => d.id === selectedDoctor);
+    onDispatch(result, selectedDoctor, doc?.display_name ?? "Doctor");
   };
 
   const fmt = detectFormat(query);
@@ -170,6 +168,19 @@ export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) 
         </p>
       )}
 
+      {fmt === "phone" && (
+        <p className="text-[11px] text-amber-600 -mt-2">
+          Phone lookup is not supported by the backend search yet — use CNIC or MRN.
+        </p>
+      )}
+
+      {lookupError && (
+        <div role="alert" className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {lookupError}
+        </div>
+      )}
+
       {/* Not found — offer new patient */}
       {notFound && (
         <div className="space-y-3">
@@ -212,19 +223,15 @@ export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) 
           <div className="px-5 py-4 grid grid-cols-2 gap-3 text-xs">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground mb-0.5">CNIC</p>
-              <p className="font-clinical text-foreground">{maskCnic("37405-1234567-1")}</p>
+              <p className="font-clinical text-foreground">{demo?.cnic_masked ?? "—"}</p>
             </div>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground mb-0.5">Phone</p>
-              <p className="font-clinical text-foreground">{maskPhone(result.phone ?? "+92 300 0000000")}</p>
+              <p className="font-clinical text-foreground">{demo?.phone_masked ?? "—"}</p>
             </div>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground mb-0.5">MRN</p>
               <p className="font-clinical font-semibold text-primary">{result.medicalId ?? "—"}</p>
-            </div>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground mb-0.5">Emergency Contact</p>
-              <p className="text-foreground">+92 333 9876543</p>
             </div>
           </div>
 
@@ -243,25 +250,19 @@ export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) 
               <select
                 id="dispatch-doctor-select"
                 value={selectedDoctor}
-                onChange={(e) => handleDoctorChange(e.target.value)}
+                onChange={(e) => setSelectedDoctor(e.target.value)}
                 className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-primary/30"
               >
-                <option value="">— Select on-duty doctor —</option>
-                {onDutyDoctors.map((d) => (
+                <option value="">— Select doctor —</option>
+                {doctors.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name} · {d.department} · {d.roomNumber ?? "No room"}
+                    {d.display_name}
                   </option>
                 ))}
               </select>
+              {doctorsError && <p className="text-[11px] text-red-600 mt-1">{doctorsError}</p>}
             </div>
 
-            {/* Room number — auto-filled from doctor selection */}
-            {selectedRoom && (
-              <div className="flex items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                <span className="text-emerald-700 font-semibold">Room Allocated: {selectedRoom}</span>
-              </div>
-            )}
 
             {/* Time slot picker */}
             <div>
@@ -290,31 +291,7 @@ export function PatientLookup({ onDispatch, onNewPatient }: PatientLookupProps) 
               </div>
             </div>
 
-            {/* Duration pills */}
-            <div>
-              <label className="text-[11px] font-semibold text-foreground block mb-1.5">Clinical Access Duration</label>
-              <div className="flex gap-2">
-                {[
-                  { value: "2h", label: "2 Hours" },
-                  { value: "4h", label: "4 Hours", tag: "Standard" },
-                  { value: "24h", label: "24 Hours" },
-                ].map((opt) => (
-                  <button
-                    key={opt.value}
-                    id={`duration-${opt.value}`}
-                    type="button"
-                    onClick={() => setDuration(opt.value)}
-                    className={cn("flex-1 py-2 px-3 rounded-lg text-xs font-semibold border transition-all",
-                      duration === opt.value
-                        ? "bg-primary text-white border-primary shadow-sm"
-                        : "bg-white text-muted-foreground border-border hover:border-primary/40")}
-                  >
-                    {opt.label}
-                    {opt.tag && <span className={`block text-[9px] font-normal mt-0.5 ${duration === opt.value ? "text-blue-200" : "text-muted-foreground"}`}>{opt.tag}</span>}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <p className="text-[11px] text-muted-foreground">Access duration is set by the server when the patient approves.</p>
 
             <Button
               id="request-mobile-approval"

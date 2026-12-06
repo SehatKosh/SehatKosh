@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { ScrollText, Search, Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchAuditLogs, type AuditLogEntry } from "@/lib/api-client";
+import { errorMessage } from "@/lib/session";
 import { formatDateTime } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +25,7 @@ export default function AuditLogsPage() {
   const [search, setSearch] = useState("");
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     let isMounted = true;
@@ -35,8 +37,10 @@ export default function AuditLogsPage() {
         }
       })
       .catch((err) => {
-        console.warn("Failed to load audit logs:", err);
-        if (isMounted) setLoading(false);
+        if (isMounted) {
+          setLoadError(errorMessage(err));
+          setLoading(false);
+        }
       });
     return () => {
       isMounted = false;
@@ -166,7 +170,14 @@ export default function AuditLogsPage() {
                   </td>
                 </tr>
               )}
-              {!loading && filtered.length === 0 && (
+              {!loading && loadError && (
+                <tr>
+                  <td colSpan={6} className="text-center py-10 text-red-600" role="alert">
+                    Failed to load audit ledger: {loadError}
+                  </td>
+                </tr>
+              )}
+              {!loading && !loadError && filtered.length === 0 && (
                 <tr>
                   <td colSpan={6} className="text-center py-10 text-muted-foreground">
                     No records match your filter.

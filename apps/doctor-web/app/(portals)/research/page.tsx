@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { exportResearchDataset, type DeidentifiedResearchRecord } from "@/lib/api-client";
+import { errorMessage } from "@/lib/session";
+import { DemoDataBadge } from "@/components/BackendStatus";
 import { cn } from "@/lib/utils";
 
 const INITIAL_COHORT_PREVIEW: DeidentifiedResearchRecord[] = [
@@ -148,8 +150,7 @@ export default function ResearchPortalPage() {
         `Successfully downloaded de-identified cohort in ${selectedFormat.toUpperCase()} format.`
       );
     } catch (err) {
-      console.error("Export error:", err);
-      showToast("Export failed. Please check network connection.");
+      showToast(`Export failed: ${errorMessage(err)}`);
     } finally {
       setIsExporting(false);
     }
@@ -405,7 +406,7 @@ export default function ResearchPortalPage() {
         <div className="px-5 py-3.5 border-b border-border bg-slate-50 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-foreground">
-              Live De-Identified Dataset Stream Preview
+              De-Identified Dataset Preview <DemoDataBadge className="ml-2 align-middle" label="Demo data: preview only — export is live" />
             </span>
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
               {filteredCohort.length} records matching criteria

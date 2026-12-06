@@ -124,6 +124,7 @@ async def setup_test_db():
         )
         session.add(pat1)
         session.add(Profile(id=PATIENT_1_ID, display_name="Ali Raza", role="patient"))
+        session.add(Profile(id=DOC_PIMS_USER_ID, display_name="Dr. PIMS", role="doctor"))
 
         # Pre-seed Encounter with FHIR bundle containing MedicationRequest
         enc1 = ClinicalEncounter(
@@ -200,7 +201,9 @@ async def test_fhir_encounter_search_bola_blocked(client: AsyncClient):
     """
     2. GET /fhir/R4/Encounter?patient={id} without active consent -> 403 Forbidden.
     """
-    res = await client.get(f"/fhir/R4/Encounter?patient={PATIENT_1_ID}")
+    res = await client.get(
+        f"/fhir/R4/Encounter?patient={PATIENT_1_ID}", headers={"X-Physician-Id": str(DOC_PIMS_USER_ID)}
+    )
     assert res.status_code == 403
     assert "consent" in res.json().get("detail", "").lower()
 
@@ -357,7 +360,9 @@ async def test_list_encounter_attachments_with_consent(client: AsyncClient):
         await session.commit()
 
     # 2. Query attachments without consent -> 403 Forbidden
-    res_no_consent = await client.get(f"/api/v1/attachments/encounter/{ENCOUNTER_1_ID}")
+    res_no_consent = await client.get(
+        f"/api/v1/attachments/encounter/{ENCOUNTER_1_ID}", headers={"X-Physician-Id": str(DOC_PIMS_USER_ID)}
+    )
     assert res_no_consent.status_code == 403
 
     # 3. Query with patient self-ownership header -> 200 OK

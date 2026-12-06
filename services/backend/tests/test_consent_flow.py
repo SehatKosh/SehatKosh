@@ -445,3 +445,25 @@ async def test_break_glass_happy_path_audits_registrar_and_doctor(client, fake_c
     assert by_action["BREAK_GLASS_OVERRIDE"].actor_id == str(REGISTRAR)
     assert by_action["BREAK_GLASS_AUTHORIZER"].actor_id == str(DOCTOR)
     assert all(row.patient_id == str(PATIENT) and row.severity == "CRITICAL" for row in rows)
+
+
+# --- caller identity (B2) ----------------------------------------------------------
+async def test_dossier_unknown_patient_header_is_401(client, fake_clock):
+    unknown = uuid.uuid4()
+    res = await client.get(f"/api/v1/patients/{unknown}/dossier", headers=pat(unknown))
+    assert res.status_code == 401
+    assert (await client.get(f"/api/v1/patients/{PATIENT}/dossier")).status_code == 401
+
+
+async def test_dossier_actor_cannot_claim_other_physician(client, fake_clock):
+    await request_and_approve(client)  # Ayesha holds an active grant
+    res = await client.get(
+        f"/api/v1/patients/{PATIENT}/dossier?physician_id={DOCTOR}",
+        headers={"X-Actor-Id": str(OTHER_DOCTOR)},
+    )
+    assert res.status_code == 403
+    assert (await client.get(
+        f"/api/v1/patients/{PATIENT}/dossier", headers={"X-Actor-Id": str(uuid.uuid4())}
+    )).status_code == 401
+    ok = await client.get(f"/api/v1/patients/{PATIENT}/dossier", headers={"X-Actor-Id": str(DOCTOR)})
+    assert ok.status_code == 200, ok.text

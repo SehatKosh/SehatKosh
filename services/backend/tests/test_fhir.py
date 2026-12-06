@@ -36,7 +36,9 @@ import pytest
 from httpx import AsyncClient
 
 from app.modules.fhir.adapters import ResilientFHIRAdapter
-from app.modules.fhir.normalizer import normalise_ocr_output, _parse_frequency, _lookup_snomed
+from app.modules.fhir.normalizer import (
+    SNOMED_LOOKUP, normalise_ocr_output, _parse_frequency, _lookup_snomed,
+)
 from app.schemas.fhir import FHIRBundle, MedicationRequest, CodeableConcept
 
 
@@ -289,7 +291,8 @@ async def test_resilient_bare_string_input():
     ("TDS", 3),
     ("TID", 3),
     ("three times a day", 3),
-    ("1-0-1", 3),
+    ("1-1-1", 3),
+    ("1-0-1", 2),
     ("BD", 2),
     ("BID", 2),
     ("twice daily", 2),
@@ -299,8 +302,6 @@ async def test_resilient_bare_string_input():
     ("four times a day", 4),
     ("weekly", 1),
     ("once a week", 1),
-    ("SOS", 1),
-    ("PRN", 1),
 ])
 def test_parse_frequency_mapping(text: str, expected_freq: int):
     freq, period, unit = _parse_frequency(text)
@@ -451,3 +452,44 @@ async def test_health_check_reflects_mock_config(client: AsyncClient):
     # In test environment, OCR_ENGINE and FHIR_PARSER default to "mock"
     assert body["ocr_engine"] == "mock"
     assert body["fhir_parser"] == "mock"
+
+
+# ===========================================================================
+# 12. Normalizer edge cases — 1-0-1, PRN, unique SNOMED codes
+# ===========================================================================
+
+def test_frequency_1_0_1_is_twice_daily():
+    assert _parse_frequency("1-0-1") == (2, 1.0, "d")
+    assert _parse_frequency("Tab 500mg 1-0-1 x 5 days") == (2, 1.0, "d")
+
+
+def test_frequency_1_1_1_is_three_daily():
+    assert _parse_frequency("1-1-1") == (3, 1.0, "d")
+    assert _parse_frequency("1-1-1-1") == (4, 1.0, "d")
+
+
+@pytest.mark.parametrize("text", ["PRN", "SOS", "as needed", "1 tab PRN for pain"])
+def test_prn_sets_as_needed_without_schedule(text: str):
+    assert _parse_frequency(text) == (None, None, None)
+    out = normalise_ocr_output({"medications": [{"name": "Panadol", "frequency": text}]})
+    med = out["medications"][0]
+    assert med["asNeededBoolean"] is True
+    assert med["frequency"] is None and med["period_unit"] is None
+
+
+def test_scheduled_med_not_as_needed():
+    out = normalise_ocr_output({"medications": [{"name": "Panadol", "frequency": "TDS"}]})
+    assert out["medications"][0]["asNeededBoolean"] is False
+
+
+def test_metformin_and_ascorbic_acid_codes_distinct():
+    assert _lookup_snomed("Metformin")[0] == "372567009"
+    assert _lookup_snomed("Vitamin C")[0] == "43706004"
+    assert _lookup_snomed("Ascorbic Acid")[0] == "43706004"
+
+
+def test_no_two_drugs_share_snomed_code():
+    code_to_display: dict[str, str] = {}
+    for alias, (code, display) in SNOMED_LOOKUP.items():
+        prev = code_to_display.setdefault(code, display)
+        assert prev == display, f"code {code} shared by '{prev}' and '{display}' (alias '{alias}')"

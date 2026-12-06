@@ -8,6 +8,7 @@ import {
   getProfileDetail,
   isOfflineError,
   listConsentRequests,
+  listDoctorProfiles,
   revokeConsentGrant,
 } from "../services/apiClient";
 import { usePatient } from "./PatientContext";
@@ -26,7 +27,58 @@ export type ConsentEntry = {
   scope: string;
   status: ConsentStatus;
   expiresLabel?: string;
+  /** Active Break-Glass emergency grant (no ConsentRequest row). */
+  isEmergency?: boolean;
 };
+
+const EMERGENCY_SCOPE = "Emergency Access (Break-Glass)";
+const DOCTOR_LIST_TTL_MS = 5 * 60_000;
+let doctorListCache: { at: number; ids: string[] } | null = null;
+async function knownDoctorIds(): Promise<string[]> {
+  if (doctorListCache && Date.now() - doctorListCache.at < DOCTOR_LIST_TTL_MS) {
+    return doctorListCache.ids;
+  }
+  const docs = await listDoctorProfiles();
+  doctorListCache = { at: Date.now(), ids: docs.map((d) => d.id) };
+  return doctorListCache.ids;
+}
+
+/** Finds active emergency (Break-Glass) grants for doctors not already covered by a request row. */
+async function emergencyEntries(patientId: string, covered: Set<string>): Promise<ConsentEntry[]> {
+  let ids: string[];
+  try {
+    ids = await knownDoctorIds();
+  } catch {
+    return [];
+  }
+  const checks = await Promise.all(
+    ids
+      .filter((id) => !covered.has(id))
+      .map(async (doctorId) => {
+        try {
+          const chk = await checkConsent(patientId, doctorId);
+          if (!chk.active || !chk.grant_id) return null;
+          const info = await doctorInfo(doctorId);
+          const entry: ConsentEntry = {
+            id: `grant-${chk.grant_id}`,
+            doctorId,
+            grantId: chk.grant_id,
+            doctor: info.name,
+            specialty: info.specialty,
+            facility: "",
+            scope: chk.is_break_glass ? EMERGENCY_SCOPE : "Full history · active grant",
+            status: "approved",
+            expiresLabel: expiresLabel(chk.expires_at),
+            isEmergency: Boolean(chk.is_break_glass),
+          };
+          return entry;
+        } catch {
+          return null;
+        }
+      })
+  );
+  return checks.filter((e): e is ConsentEntry => e !== null);
+}
 
 type ConsentContextValue = {
   consents: ConsentEntry[];
@@ -97,15 +149,18 @@ async function toEntries(rows: ConsentRequestDto[], patientId: string): Promise<
       seenActiveDoctor.add(r.doctor_id);
       out.push({
         ...base,
+        ...(chk.is_break_glass ? { scope: EMERGENCY_SCOPE, isEmergency: true } : {}),
         status: "approved",
         grantId: chk.grant_id || r.grant_id,
         expiresLabel: expiresLabel(chk.expires_at),
       });
     } catch {
       // keep last known approved state if check fails transiently
+      seenActiveDoctor.add(r.doctor_id);
       out.push({ ...base, status: "approved", grantId: r.grant_id });
     }
   }
+  out.push(...(await emergencyEntries(patientId, seenActiveDoctor)));
   return out;
 }
 

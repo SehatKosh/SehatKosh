@@ -826,6 +826,10 @@ export const listProfiles = (): Promise<ProfileListItem[]> =>
 export const getProfileDetail = (profileId: string): Promise<ProfileDetail> =>
   apiFetch<ProfileDetail>(`/profiles/${profileId}`, {}, 8_000);
 
+/** Known doctor profiles (used to discover Break-Glass grants that have no ConsentRequest row). */
+export const listDoctorProfiles = async (): Promise<ProfileListItem[]> =>
+  (await listProfiles()).filter((p) => p.role === "doctor");
+
 // ─── Consent (polling requests + grants) ──────────────────────────────────────
 
 export type ConsentRequestDto = ConsentRequest;

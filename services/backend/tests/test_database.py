@@ -137,11 +137,14 @@ async def test_patient_profile_and_encounter(db_session: AsyncSession):
 async def test_require_active_consent_missing(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     with pytest.raises(HTTPException) as exc_info:
         await require_active_consent(
             patient_id=patient_id,
             physician_id=physician_id,
+            x_physician_id=physician_id,
             db=db_session,
         )
 
@@ -153,6 +156,8 @@ async def test_require_active_consent_missing(db_session: AsyncSession):
 async def test_require_active_consent_active(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     now = datetime.now(timezone.utc)
     grant = ConsentGrant(
@@ -169,6 +174,7 @@ async def test_require_active_consent_active(db_session: AsyncSession):
     resolved_grant = await require_active_consent(
         patient_id=patient_id,
         physician_id=physician_id,
+        x_physician_id=physician_id,
         db=db_session,
     )
     assert resolved_grant.id == grant.id
@@ -179,6 +185,8 @@ async def test_require_active_consent_active(db_session: AsyncSession):
 async def test_require_active_consent_expired(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     now = datetime.now(timezone.utc)
     grant = ConsentGrant(
@@ -196,6 +204,7 @@ async def test_require_active_consent_expired(db_session: AsyncSession):
         await require_active_consent(
             patient_id=patient_id,
             physician_id=physician_id,
+            x_physician_id=physician_id,
             db=db_session,
         )
 
@@ -211,6 +220,8 @@ async def test_require_active_consent_expired(db_session: AsyncSession):
 async def test_require_active_consent_break_glass(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     now = datetime.now(timezone.utc)
     grant = ConsentGrant(
@@ -228,6 +239,7 @@ async def test_require_active_consent_break_glass(db_session: AsyncSession):
     resolved = await require_active_consent(
         patient_id=patient_id,
         physician_id=physician_id,
+        x_physician_id=physician_id,
         db=db_session,
     )
     assert resolved.is_break_glass is True
@@ -288,12 +300,14 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
     )
     db_session.add(patient)
     db_session.add(Profile(id=patient_id, display_name="Sara Khan", role="patient"))
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
     await db_session.commit()
 
     # 1. Access without consent -> 403 Forbidden
     res_no_consent = await api_client.get(
         f"/api/v1/patients/{patient_id}/dossier",
         params={"physician_id": str(physician_id)},
+        headers={"X-Physician-Id": str(physician_id)},
     )
     assert res_no_consent.status_code == 403
 
@@ -312,6 +326,7 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
     res_with_consent = await api_client.get(
         f"/api/v1/patients/{patient_id}/dossier",
         params={"physician_id": str(physician_id)},
+        headers={"X-Physician-Id": str(physician_id)},
     )
     assert res_with_consent.status_code == 200
     dossier = res_with_consent.json()

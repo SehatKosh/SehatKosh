@@ -2,7 +2,7 @@ import { Platform, Linking } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import { upsertDailyTelemetry } from "./apiClient";
-import { loadActiveProfile } from "./session";
+import { FALLBACK_PROFILE_ID, loadActiveProfile } from "./session";
 import {
   TELEMETRY_LIMITS,
   isTelemetryValueInRange,
@@ -612,9 +612,55 @@ export function mergeTelemetrySnapshots(
   };
 }
 
+// ─── Per-profile telemetry storage keys ─────────────────────────────────────
+
+const LEGACY_GLOBAL_TELEMETRY_KEYS = [
+  LAST_TELEMETRY_STORAGE_KEY,
+  TELEMETRY_HISTORY_STORAGE_KEY,
+  TELEMETRY_30D_ROLLUP_STORAGE_KEY,
+] as const;
+const migratedTelemetryProfiles = new Set<string>();
+
+/** Per-profile telemetry keys; migrates legacy global keys into the first profile that runs. */
+export async function telemetryKeysForActiveProfile(): Promise<{
+  profileId: string;
+  snapshot: string;
+  history: string;
+  rollup: string;
+}> {
+  const profileId = (await loadActiveProfile())?.id || FALLBACK_PROFILE_ID;
+  const keys = {
+    profileId,
+    snapshot: `${LAST_TELEMETRY_STORAGE_KEY}:${profileId}`,
+    history: `${TELEMETRY_HISTORY_STORAGE_KEY}:${profileId}`,
+    rollup: `${TELEMETRY_30D_ROLLUP_STORAGE_KEY}:${profileId}`,
+  };
+  if (!migratedTelemetryProfiles.has(profileId)) {
+    migratedTelemetryProfiles.add(profileId);
+    try {
+      const legacy = await AsyncStorage.multiGet([...LEGACY_GLOBAL_TELEMETRY_KEYS]);
+      if (legacy.some(([, v]) => v != null)) {
+        const targets = [keys.snapshot, keys.history, keys.rollup];
+        const existing = await AsyncStorage.multiGet(targets);
+        const writes: [string, string][] = [];
+        legacy.forEach(([, v], i) => {
+          if (v != null && existing[i][1] == null) writes.push([targets[i], v]);
+        });
+        if (writes.length) await AsyncStorage.multiSet(writes);
+        await AsyncStorage.multiRemove([...LEGACY_GLOBAL_TELEMETRY_KEYS]);
+      }
+    } catch (err) {
+      migratedTelemetryProfiles.delete(profileId);
+      console.warn("[TelemetryService] Legacy telemetry migration failed:", err);
+    }
+  }
+  return keys;
+}
+
 async function readCachedSnapshot(): Promise<UnifiedTelemetrySnapshot | null> {
   try {
-    const raw = await AsyncStorage.getItem(LAST_TELEMETRY_STORAGE_KEY);
+    const { snapshot } = await telemetryKeysForActiveProfile();
+    const raw = await AsyncStorage.getItem(snapshot);
     return raw ? (JSON.parse(raw) as UnifiedTelemetrySnapshot) : null;
   } catch {
     return null;
@@ -627,7 +673,8 @@ async function persistSnapshotMerged(
   const previous = await readCachedSnapshot();
   const merged = mergeTelemetrySnapshots(previous, incoming);
   try {
-    await AsyncStorage.setItem(LAST_TELEMETRY_STORAGE_KEY, JSON.stringify(merged));
+    const { snapshot } = await telemetryKeysForActiveProfile();
+    await AsyncStorage.setItem(snapshot, JSON.stringify(merged));
   } catch {}
   return merged;
 }
@@ -674,17 +721,18 @@ function generateBaseline30dHistory(): DailyTelemetrySummary[] {
 
 async function readStoredHistory(): Promise<DailyTelemetrySummary[] | null> {
   try {
-    const raw = await AsyncStorage.getItem(TELEMETRY_HISTORY_STORAGE_KEY);
+    const keys = await telemetryKeysForActiveProfile();
+    const raw = await AsyncStorage.getItem(keys.history);
     if (raw) {
       const parsed = JSON.parse(raw) as DailyTelemetrySummary[];
       if (Array.isArray(parsed)) return parsed;
     }
-    // One-time migration from the legacy 30d rollup key
-    const legacy = await AsyncStorage.getItem(TELEMETRY_30D_ROLLUP_STORAGE_KEY);
+    // Fallback to this profile's rollup copy
+    const legacy = await AsyncStorage.getItem(keys.rollup);
     if (legacy) {
       const parsed = JSON.parse(legacy) as DailyTelemetrySummary[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        await AsyncStorage.setItem(TELEMETRY_HISTORY_STORAGE_KEY, JSON.stringify(parsed));
+        await AsyncStorage.setItem(keys.history, JSON.stringify(parsed));
         return parsed;
       }
     }
@@ -695,10 +743,12 @@ async function readStoredHistory(): Promise<DailyTelemetrySummary[] | null> {
 }
 
 async function writeStoredHistory(history: DailyTelemetrySummary[]): Promise<void> {
+  const keys = await telemetryKeysForActiveProfile();
   const payload = JSON.stringify(history);
-  await AsyncStorage.setItem(TELEMETRY_HISTORY_STORAGE_KEY, payload);
-  // Keep legacy key in sync for any older readers
-  await AsyncStorage.setItem(TELEMETRY_30D_ROLLUP_STORAGE_KEY, payload);
+  await AsyncStorage.multiSet([
+    [keys.history, payload],
+    [keys.rollup, payload],
+  ]);
 }
 
 export async function getDailyTelemetryRollup(): Promise<DailyTelemetrySummary[]> {
@@ -1651,7 +1701,8 @@ export async function fetchLiveTelemetry(): Promise<UnifiedTelemetrySnapshot> {
   // Fallback / cached / first-install preview mode
   const everConnected = await getHasEverConnectedTelemetry();
   try {
-    const cached = await AsyncStorage.getItem(LAST_TELEMETRY_STORAGE_KEY);
+    const { snapshot: snapshotKey } = await telemetryKeysForActiveProfile();
+    const cached = await AsyncStorage.getItem(snapshotKey);
     if (cached) {
       const parsed = JSON.parse(cached) as UnifiedTelemetrySnapshot;
       const derived = deriveActivityFromSteps(parsed.steps, parsed.distanceKm, parsed.activeKcal);
@@ -1737,8 +1788,9 @@ export async function logManualVitals(
   const timeLabel = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   let baseSnapshot: UnifiedTelemetrySnapshot = { ...EMPTY_TELEMETRY, snapshotDate: today };
+  const { snapshot: snapshotKey } = await telemetryKeysForActiveProfile();
   try {
-    const raw = await AsyncStorage.getItem(LAST_TELEMETRY_STORAGE_KEY);
+    const raw = await AsyncStorage.getItem(snapshotKey);
     if (raw) {
       const cached = JSON.parse(raw) as UnifiedTelemetrySnapshot;
       // Only carry forward values captured today (legacy snapshots without a date are kept).
@@ -1783,7 +1835,7 @@ export async function logManualVitals(
     manualMetrics: { ...(baseSnapshot.manualMetrics ?? {}), ...manualFlags },
   };
 
-  await AsyncStorage.setItem(LAST_TELEMETRY_STORAGE_KEY, JSON.stringify(nextSnapshot));
+  await AsyncStorage.setItem(snapshotKey, JSON.stringify(nextSnapshot));
 
   const existingRollup = await getDailyTelemetryRollup();
   const existingToday = existingRollup.find(

@@ -3,7 +3,9 @@ import {
   ActivityIndicator,
   Alert,
   Dimensions,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -140,6 +142,10 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
       animationType="slide"
       onRequestClose={onClose}
     >
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View
@@ -152,6 +158,11 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
             },
           ]}
         >
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+          >
               {/* Handle bar */}
               <View style={styles.handleBar} />
 
@@ -467,8 +478,10 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                   Ask Avi About My {data.label}
                 </Text>
               </TouchableOpacity>
+          </ScrollView>
         </View>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -485,6 +498,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     paddingHorizontal: 20,
     paddingTop: 12,
+    maxHeight: "92%",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.25,

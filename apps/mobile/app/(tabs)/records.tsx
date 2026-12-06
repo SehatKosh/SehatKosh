@@ -31,6 +31,18 @@ import {
 } from "../../services/offlineQueue";
 import { SharedBadge, SyncStateBadge } from "../../components/RecordSyncBadges";
 
+const GENERIC_FACILITIES = new Set(["", "doctor visit", "sehatkosh mobile intake"]);
+
+/** Hide the default "General Practice" badge when the visit already names a specialty/clinic. */
+function specialtyBadgeLabel(e: { specialty?: string | null; facility?: string | null }): string | null {
+  const specialty = (e.specialty || "").trim();
+  if (!specialty) return null;
+  const facility = (e.facility || "").trim().toLowerCase();
+  if (facility === specialty.toLowerCase()) return null;
+  if (specialty === "General Practice" && !GENERIC_FACILITIES.has(facility)) return null;
+  return specialty;
+}
+
 export default function RecordsScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
@@ -500,6 +512,7 @@ export default function RecordsScreen() {
                         >
                           {encounter.date}
                         </Text>
+                        {specialtyBadgeLabel(encounter) ? (
                         <View
                           style={[
                             styles.specialtyBadge,
@@ -515,9 +528,10 @@ export default function RecordsScreen() {
                               { color: colors.tabBarActive },
                             ]}
                           >
-                            {encounter.specialty}
+                            {specialtyBadgeLabel(encounter)}
                           </Text>
                         </View>
+                        ) : null}
                       </View>
                     </View>
 

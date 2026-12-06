@@ -7,6 +7,7 @@ import { getAnonymizedCaseById } from "@/lib/mockData";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 interface PageProps {
   params?: { caseId?: string };
 }
@@ -68,7 +69,7 @@ export default function ResearchCasePage({ params }: PageProps) {
             <BookOpen className="h-4.5 w-4.5 text-amber-700" />
           </div>
           <div className="flex-1 min-w-0">
-            <h1 className="text-xl font-bold text-foreground font-clinical">{caseData.subjectHash}</h1>
+            <h1 className="text-xl font-bold text-foreground font-clinical">{caseData.subjectHash}<DemoDataBadge className="ml-2 align-middle" /></h1>
             <div className="flex items-center gap-2 flex-wrap mt-1">
               <span className="text-xs text-muted-foreground">Age Bracket: <strong>{caseData.ageBracket}</strong></span>
               <span className="text-xs text-muted-foreground">·</span>

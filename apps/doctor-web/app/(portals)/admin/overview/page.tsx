@@ -15,6 +15,7 @@ import {
 import { formatDateTime } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 const ACTION_COLORS: Record<string, string> = {
   "Dossier Viewed": "bg-blue-100 text-blue-700",
   "Document Zoomed": "bg-sky-100 text-sky-700",
@@ -101,7 +102,7 @@ export default function SuperAdminOverviewPage() {
           <div className="h-8 w-8 rounded-lg bg-violet-100 flex items-center justify-center">
             <LayoutDashboard className="h-4 w-4 text-violet-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Platform Overview Matrix</h1>
+          <h1 className="text-xl font-bold text-foreground">Platform Overview Matrix<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">SehatKosh · Super Admin · Platform Engineering & Governance</p>
       </div>

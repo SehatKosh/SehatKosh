@@ -1,227 +1,170 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Stethoscope,
   UserCheck,
   Building2,
-  Eye,
-  EyeOff,
-  Lock,
-  Mail,
+  ShieldCheck,
+  FlaskConical,
   Loader2,
   ChevronRight,
-  ArrowLeft,
+  RefreshCw,
+  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import {
+  API_BASE_URL,
+  errorMessage,
+  fetchProfileDetail,
+  fetchProfiles,
+  setSessionProfile,
+  type SessionProfile,
+} from "@/lib/session";
 
-type UserRole = "doctor" | "registrar" | "hospital-admin";
-
-interface RoleConfig {
-  role: UserRole;
+interface RoleMeta {
   label: string;
-  subtitle: string;
   icon: React.ElementType<{ className?: string }>;
   color: string;
-  email: string;
   homeRoute: string;
-  cookieRole: string;
 }
 
-const ROLES: RoleConfig[] = [
-  {
-    role: "doctor",
+const ROLE_META: Record<string, RoleMeta> = {
+  doctor: {
     label: "Consulting Doctor",
-    subtitle: "Patient dossier & clinical workspace",
     icon: Stethoscope,
-    color: "text-blue-600 bg-blue-50 border-blue-200 group-hover:border-blue-400",
-    email: "tariq.khan@sehatkosh.org",
+    color: "text-blue-600 bg-blue-50 border-blue-200",
     homeRoute: "/doctor/queue",
-    cookieRole: "doctor",
   },
-  {
-    role: "registrar",
+  registrar: {
     label: "Help Desk",
-    subtitle: "Patient intake & consent dispatch",
     icon: UserCheck,
-    color: "text-emerald-600 bg-emerald-50 border-emerald-200 group-hover:border-emerald-400",
-    email: "sana.p@sehatkosh.org",
+    color: "text-emerald-600 bg-emerald-50 border-emerald-200",
     homeRoute: "/registrar",
-    cookieRole: "registrar",
   },
-  {
-    role: "hospital-admin",
+  hospital_admin: {
     label: "Hospital Administrator",
-    subtitle: "Staff management & record ingestion",
     icon: Building2,
-    color: "text-violet-600 bg-violet-50 border-violet-200 group-hover:border-violet-400",
-    email: "admin@sehatkosh.org",
+    color: "text-violet-600 bg-violet-50 border-violet-200",
     homeRoute: "/hospital-admin/roster",
-    cookieRole: "hospital-admin",
   },
-];
+  super_admin: {
+    label: "Super Admin",
+    icon: ShieldCheck,
+    color: "text-rose-600 bg-rose-50 border-rose-200",
+    homeRoute: "/admin/overview",
+  },
+  researcher: {
+    label: "Researcher",
+    icon: FlaskConical,
+    color: "text-amber-600 bg-amber-50 border-amber-200",
+    homeRoute: "/research",
+  },
+};
 
 export default function LoginPage() {
-  const router = useRouter();
-  const [step, setStep] = useState<"role" | "credentials" | "mfa">("role");
-  const [selectedRole, setSelectedRole] = useState<RoleConfig | null>(null);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [mfaCode, setMfaCode] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [profiles, setProfiles] = useState<SessionProfile[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [pendingId, setPendingId] = useState<string | null>(null);
 
-  const handleRoleSelect = (rc: RoleConfig) => {
-    setSelectedRole(rc);
-    setEmail(rc.email);
-    setStep("credentials");
-  };
+  const load = useCallback(async () => {
+    setLoadError("");
+    setProfiles(null);
+    try {
+      const list = await fetchProfiles();
+      // Patients use the mobile app; the web portal is staff-only.
+      setProfiles(list.filter((p) => p.role in ROLE_META));
+    } catch (err) {
+      setLoadError(errorMessage(err));
+    }
+  }, []);
 
-  const handleCredentials = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    if (!email || !password) { setError("Please enter your credentials."); return; }
-    setLoading(true);
-    await new Promise((r) => setTimeout(r, 800));
-    setLoading(false);
-    setStep("mfa");
-  };
+  useEffect(() => {
+    load();
+  }, [load]);
 
-  const handleMfa = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    if (mfaCode.length !== 6) { setError("Enter the 6-digit code."); return; }
-    setLoading(true);
-    await new Promise((r) => setTimeout(r, 600));
-
-    const roleVal = selectedRole?.cookieRole || "doctor";
-    document.cookie = `sehatkosh_role=${roleVal}; path=/; max-age=86400`;
-    setLoading(false);
-
-    // Use window.location for reliable navigation after cookie set
-    window.location.href = selectedRole!.homeRoute;
+  const pick = async (p: SessionProfile) => {
+    setPendingId(p.id);
+    let facility_id: string | null = null;
+    try {
+      facility_id = (await fetchProfileDetail(p.id)).facility_id ?? null;
+    } catch {
+      // Detail is optional (facility header only); the picker entry is enough.
+    }
+    setSessionProfile({ id: p.id, display_name: p.display_name, role: p.role, facility_id });
+    const from = new URLSearchParams(window.location.search).get("from");
+    window.location.href = from && from.startsWith("/") ? from : ROLE_META[p.role].homeRoute;
   };
 
   return (
     <div className="w-full max-w-lg">
-      {/* Header */}
       <div className="mb-8 text-center">
         <h1 className="text-2xl font-bold text-foreground">Welcome Back</h1>
-        <p className="text-sm text-muted-foreground mt-1">Sign in to your clinical workspace</p>
+        <p className="text-sm text-muted-foreground mt-1">Pick your profile to open your workspace</p>
       </div>
 
-      <div className="bg-white border border-border rounded-2xl shadow-lg overflow-hidden">
-        {/* Step indicator */}
-        <div className="flex border-b border-border">
-          {(["role", "credentials", "mfa"] as const).map((s, i) => (
-            <div key={s} className={cn("flex-1 py-3 text-center text-sm font-semibold transition-colors",
-              step === s ? "bg-primary text-white" : i < ["role","credentials","mfa"].indexOf(step) ? "bg-primary/10 text-primary" : "text-muted-foreground")}>
-              {i + 1}. {s === "role" ? "Select Role" : s === "credentials" ? "Sign In" : "Verify"}
-            </div>
-          ))}
-        </div>
-
-        <div className="p-8">
-          {/* Step 1: Role Selection */}
-          {step === "role" && (
-            <div>
-              <h2 className="text-lg font-bold text-foreground mb-2">Who are you signing in as?</h2>
-              <p className="text-sm text-muted-foreground mb-6">Select your role to access your workspace.</p>
-              <div className="space-y-3">
-                {ROLES.map((rc) => {
-                  const Icon = rc.icon;
-                  return (
-                    <button
-                      key={rc.role}
-                      id={`role-${rc.role}`}
-                      onClick={() => handleRoleSelect(rc)}
-                      className="group w-full text-left p-5 rounded-xl border-2 border-border hover:shadow-md transition-all duration-200 hover:-translate-y-0.5 flex items-center gap-4"
-                    >
-                      <div className={cn("h-12 w-12 rounded-xl border flex items-center justify-center shrink-0 transition-all", rc.color)}>
-                        <Icon className="h-6 w-6" />
-                      </div>
-                      <div>
-                        <p className="text-base font-bold text-foreground">{rc.label}</p>
-                        <p className="text-sm text-muted-foreground mt-0.5">{rc.subtitle}</p>
-                      </div>
-                      <ChevronRight className="h-5 w-5 text-muted-foreground ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </button>
-                  );
-                })}
+      <div className="bg-white border border-border rounded-2xl shadow-lg overflow-hidden p-8">
+        {loadError && (
+          <div role="alert" data-testid="backend-unreachable" className="space-y-4">
+            <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+              <AlertTriangle className="h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-semibold">Could not load profiles</p>
+                <p>{loadError}</p>
+                <p className="mt-1 text-xs">API: {API_BASE_URL}</p>
               </div>
             </div>
-          )}
+            <Button variant="outline" onClick={load} className="w-full gap-2">
+              <RefreshCw className="h-4 w-4" /> Retry
+            </Button>
+          </div>
+        )}
 
-          {/* Step 2: Credentials */}
-          {step === "credentials" && selectedRole && (
-            <div>
-              <div className="flex items-center gap-3 mb-6">
-                <button onClick={() => setStep("role")} className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1">
-                  <ArrowLeft className="h-4 w-4" /> Back
+        {!loadError && profiles === null && (
+          <div className="flex items-center justify-center py-10 text-muted-foreground gap-2">
+            <Loader2 className="h-5 w-5 animate-spin" /> Loading profiles…
+          </div>
+        )}
+
+        {profiles && profiles.length === 0 && (
+          <p className="text-sm text-muted-foreground text-center py-6">
+            No staff profiles found. Seed the backend demo profiles first.
+          </p>
+        )}
+
+        {profiles && profiles.length > 0 && (
+          <div className="space-y-3">
+            {profiles.map((p) => {
+              const meta = ROLE_META[p.role];
+              const Icon = meta.icon;
+              return (
+                <button
+                  key={p.id}
+                  id={`profile-${p.id}`}
+                  disabled={pendingId !== null}
+                  onClick={() => pick(p)}
+                  className="group w-full text-left p-4 rounded-xl border-2 border-border hover:shadow-md transition-all hover:-translate-y-0.5 flex items-center gap-4 disabled:opacity-60"
+                >
+                  <div className={cn("h-11 w-11 rounded-xl border flex items-center justify-center shrink-0", meta.color)}>
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-base font-bold text-foreground truncate">{p.display_name}</p>
+                    <p className="text-sm text-muted-foreground">{meta.label}</p>
+                  </div>
+                  {pendingId === p.id ? (
+                    <Loader2 className="h-5 w-5 animate-spin ml-auto" />
+                  ) : (
+                    <ChevronRight className="h-5 w-5 text-muted-foreground ml-auto opacity-0 group-hover:opacity-100" />
+                  )}
                 </button>
-                <span className="text-sm text-muted-foreground">·</span>
-                <span className="text-sm font-semibold text-foreground">{selectedRole.label}</span>
-              </div>
-              <h2 className="text-lg font-bold text-foreground mb-6">Sign In</h2>
-              <form onSubmit={handleCredentials} className="space-y-5">
-                <div>
-                  <label className="text-sm font-semibold text-foreground block mb-2">Email</label>
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
-                    <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="doctor@hospital.edu.pk" className="pl-10 h-12 text-base" id="login-email" />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-sm font-semibold text-foreground block mb-2">Password</label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
-                    <Input type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="pl-10 pr-12 h-12 text-base" id="login-password" />
-                    <button type="button" onClick={() => setShowPassword((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                      {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
-                    </button>
-                  </div>
-                </div>
-                {error && <p className="text-sm text-red-500">{error}</p>}
-                <Button type="submit" className="w-full gap-2 h-12 text-base" disabled={loading} id="login-submit">
-                  {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <ChevronRight className="h-5 w-5" />}
-                  Continue to Verification
-                </Button>
-              </form>
-            </div>
-          )}
-
-          {/* Step 3: MFA */}
-          {step === "mfa" && (
-            <div>
-              <h2 className="text-lg font-bold text-foreground mb-2">Two-Factor Verification</h2>
-              <p className="text-sm text-muted-foreground mb-6">Enter the 6-digit code from your authenticator app.</p>
-              <form onSubmit={handleMfa} className="space-y-5">
-                <div>
-                  <label className="text-sm font-semibold text-foreground block mb-2">Authenticator Code</label>
-                  <Input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={6} value={mfaCode}
-                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    placeholder="000000" className="text-center text-2xl tracking-[0.5em] font-mono h-16" id="mfa-code" />
-                  <p className="text-sm text-muted-foreground mt-2 text-center">Demo: enter any 6 digits</p>
-                </div>
-                {error && <p className="text-sm text-red-500 text-center">{error}</p>}
-                <div className="flex gap-3">
-                  <Button type="button" variant="outline" onClick={() => setStep("credentials")} className="flex-1 h-12 text-base">Back</Button>
-                  <Button type="submit" className="flex-1 gap-2 h-12 text-base" disabled={loading} id="mfa-submit">
-                    {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
-                    Sign In
-                  </Button>
-                </div>
-              </form>
-            </div>
-          )}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Patient App Download Prompt */}
       <div className="mt-6 text-center text-sm text-muted-foreground">
         Are you a patient?{" "}
         <a

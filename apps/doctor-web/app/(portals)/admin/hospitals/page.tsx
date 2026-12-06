@@ -10,6 +10,7 @@ import {
 import { formatDateTime } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 const STATUS_STYLES: Record<HospitalLicenseRequest["status"], string> = {
   pending: "bg-amber-100 text-amber-700 border-amber-200",
   approved: "bg-green-100 text-green-700 border-green-200",
@@ -75,7 +76,7 @@ export default function HospitalLicensingPage() {
           <div className="h-8 w-8 rounded-lg bg-indigo-100 flex items-center justify-center">
             <Globe className="h-4 w-4 text-indigo-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Hospital Licensing & Onboarding</h1>
+          <h1 className="text-xl font-bold text-foreground">Hospital Licensing & Onboarding<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">
           Verification desk for new hospital entities · {pending.length} pending approval{pending.length !== 1 ? "s" : ""}

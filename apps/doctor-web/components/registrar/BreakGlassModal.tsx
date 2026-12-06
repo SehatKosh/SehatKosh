@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ShieldOff, AlertTriangle, X, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import * as Dialog from "@radix-ui/react-dialog";
-import { submitBreakGlassOverride } from "@/lib/api-client";
+import { searchPatientByCnic, submitBreakGlassOverride } from "@/lib/api-client";
+import { ApiError, errorMessage, fetchDoctorProfiles, type SessionProfile } from "@/lib/session";
 
 interface BreakGlassModalProps {
   open: boolean;
@@ -20,27 +21,43 @@ export function BreakGlassModal({ open, onOpenChange, onGranted, patientId }: Br
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [granted, setGranted] = useState(false);
+  const [grantExpiresAt, setGrantExpiresAt] = useState<string | undefined>();
+  const [patientQuery, setPatientQuery] = useState("");
+  const [doctors, setDoctors] = useState<SessionProfile[]>([]);
+  const [doctorId, setDoctorId] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    fetchDoctorProfiles().then(setDoctors).catch(() => setDoctors([]));
+  }, [open]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (!physician.trim()) { setError("Treating physician name is required."); return; }
-    if (justification.trim().length < 20) { setError("Please provide a detailed clinical justification (min 20 chars)."); return; }
-    if (!witnessId.trim()) { setError("Witness Staff ID is required."); return; }
     setLoading(true);
 
     try {
-      const overrideRes = await submitBreakGlassOverride({
-        patient_id: patientId || "00000000-0000-0000-0000-000000000001",
-        treating_physician_name: physician.trim(),
-        witness_staff_id: witnessId.trim(),
-        justification: justification.trim(),
-      });
-
-      if (overrideRes.token) {
-        document.cookie = `dossier_access_token=${overrideRes.token}; path=/; max-age=7200`;
+      // Validation (justification length, witness, names) is enforced by the backend;
+      // its 422 detail is shown verbatim below.
+      let targetPatientId = patientId;
+      if (!targetPatientId) {
+        if (!patientQuery.trim()) throw new Error("Enter the patient's CNIC or MRN.");
+        try {
+          targetPatientId = (await searchPatientByCnic(patientQuery.trim())).id;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) throw new Error("No patient found for that CNIC/MRN.");
+          throw err;
+        }
       }
 
+      const grant = await submitBreakGlassOverride({
+        patient_id: targetPatientId,
+        physician_id: doctorId || undefined,
+        treating_physician_name: physician,
+        witness_staff_id: witnessId,
+        justification,
+      });
+      setGrantExpiresAt(grant.expires_at);
       setGranted(true);
       setTimeout(() => {
         onGranted();
@@ -48,7 +65,7 @@ export function BreakGlassModal({ open, onOpenChange, onGranted, patientId }: Br
         setGranted(false);
       }, 1500);
     } catch (err: any) {
-      setError(err?.message || "Failed to execute break-glass override.");
+      setError(errorMessage(err) || "Failed to execute break-glass override.");
     } finally {
       setLoading(false);
     }
@@ -89,7 +106,9 @@ export function BreakGlassModal({ open, onOpenChange, onGranted, patientId }: Br
                 <ShieldOff className="h-7 w-7 text-green-600" />
               </div>
               <p className="text-sm font-bold text-green-700">Emergency Access Granted</p>
-              <p className="text-xs text-muted-foreground">2-hour access granted. Encounter flagged as high-priority in Admin Audit Log.</p>
+              <p className="text-xs text-muted-foreground">
+                {grantExpiresAt ? `Access until ${new Date(grantExpiresAt).toLocaleString()}.` : "Access granted."} Flagged CRITICAL in the audit log.
+              </p>
             </div>
           ) : (
             <>
@@ -100,7 +119,41 @@ export function BreakGlassModal({ open, onOpenChange, onGranted, patientId }: Br
                 </p>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-4">
+              <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                {!patientId && (
+                  <div>
+                    <label className="text-xs font-semibold text-foreground block mb-1.5">
+                      Patient CNIC or MRN <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      id="bg-patient"
+                      type="text"
+                      value={patientQuery}
+                      onChange={(e) => setPatientQuery(e.target.value)}
+                      placeholder="XXXXX-XXXXXXX-X or MRN"
+                      className="w-full text-sm border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-red-300"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs font-semibold text-foreground block mb-1.5">Assign to Doctor</label>
+                  <select
+                    id="bg-doctor"
+                    value={doctorId}
+                    onChange={(e) => {
+                      setDoctorId(e.target.value);
+                      const d = doctors.find((x) => x.id === e.target.value);
+                      if (d && !physician) setPhysician(d.display_name);
+                    }}
+                    className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-red-300"
+                  >
+                    <option value="">— Select doctor (grant appears in their queue) —</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.id}>{d.display_name}</option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="text-xs font-semibold text-foreground block mb-1.5">
                     Treating ER Physician Name <span className="text-red-500">*</span>
@@ -143,7 +196,7 @@ export function BreakGlassModal({ open, onOpenChange, onGranted, patientId }: Br
                   />
                 </div>
 
-                {error && <p className="text-xs text-red-500">{error}</p>}
+                {error && <p role="alert" data-testid="bg-error" className="text-xs text-red-600">{error}</p>}
 
                 <Button
                   type="submit"

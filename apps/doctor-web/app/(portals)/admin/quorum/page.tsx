@@ -23,6 +23,7 @@ import {
 import { MOCK_QUORUM_ACTIONS } from "@/lib/mockData";
 import { formatDateTime, cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 export default function QuorumSecurityPage() {
   const [actions, setActions] = useState<QuorumAction[]>(MOCK_QUORUM_ACTIONS);
   const [loading, setLoading] = useState(false);
@@ -164,7 +165,7 @@ export default function QuorumSecurityPage() {
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-foreground">Multi-Admin Quorum Security</h1>
+              <h1 className="text-xl font-bold text-foreground">Multi-Admin Quorum Security<DemoDataBadge className="ml-2 align-middle" /></h1>
               <p className="text-xs text-muted-foreground">
                 FR-SEC-01 Compliant · 2-of-3 Super Administrator Cryptographic Multi-Signatures Required
               </p>

@@ -30,6 +30,7 @@ import {
   type TriageCalculateResponse,
 } from "@/lib/api-client";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 // Canonical facility and department IDs (PIMS)
 const DEFAULT_FACILITY_ID = "11111111-1111-1111-1111-111111111111";
 const DEPARTMENTS = [
@@ -203,7 +204,7 @@ export default function TriageIntakePage() {
             <div className="h-6 w-6 rounded-md bg-emerald-100 flex items-center justify-center">
               <Activity className="h-3.5 w-3.5 text-emerald-700" />
             </div>
-            <h1 className="text-xl font-bold text-foreground">Triage Intake & Vitals Desk</h1>
+            <h1 className="text-xl font-bold text-foreground">Triage Intake & Vitals Desk{process.env.NEXT_PUBLIC_USE_MOCK === "true" && <DemoDataBadge className="ml-2 align-middle" />}</h1>
           </div>
           <p className="text-xs text-muted-foreground">
             PIMS Emergency & Outpatient Registrar · Real-time Deterministic Triage Scoring

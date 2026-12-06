@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { MOCK_PATIENTS } from "@/lib/mockData";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 type PipelineStep = 0 | 1 | 2 | 3 | 4;
 
 interface AnonymizationConfig {
@@ -121,7 +122,7 @@ export default function AnonymizationEnginePage() {
           <div className="h-8 w-8 rounded-lg bg-emerald-100 flex items-center justify-center">
             <DatabaseZap className="h-4 w-4 text-emerald-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Automated Data Anonymization Engine</h1>
+          <h1 className="text-xl font-bold text-foreground">Automated Data Anonymization Engine<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">
           Pull patient cohorts, strip PII, apply binning, and issue sanitized FHIR R4 datasets for research partnerships.

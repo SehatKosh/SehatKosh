@@ -25,6 +25,7 @@ import {
   type PractitionerItem,
 } from "@/lib/api-client";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 const DEFAULT_FACILITY_ID = "11111111-1111-1111-1111-111111111111";
 
 export default function HospitalAdminRosterPage() {
@@ -80,7 +81,7 @@ export default function HospitalAdminRosterPage() {
             <div className="h-8 w-8 rounded-lg bg-indigo-100 flex items-center justify-center text-indigo-700">
               <Users className="h-4 w-4" />
             </div>
-            <h1 className="text-xl font-bold text-foreground">Hospital Rosters & Operational Units</h1>
+            <h1 className="text-xl font-bold text-foreground">Hospital Rosters & Operational Units<DemoDataBadge className="ml-2 align-middle" /></h1>
           </div>
           <p className="text-xs text-muted-foreground">
             PMDC-Verified Practitioner Credentialing & Departmental Wards

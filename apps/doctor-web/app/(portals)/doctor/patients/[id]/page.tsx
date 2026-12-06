@@ -42,6 +42,8 @@ import {
   type InteractionAlert,
 } from "@/lib/api-client";
 import type { Encounter } from "@/lib/mockData";
+import { errorMessage } from "@/lib/session";
+import { DemoDataBadge } from "@/components/BackendStatus";
 
 interface PageProps {
   params?: { id?: string };
@@ -81,7 +83,17 @@ export default function DoctorDossierPage({ params }: PageProps) {
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [localFinalizedEncounters, setLocalFinalizedEncounters] = useState<Record<string, boolean>>({});
 
-  const consentSession = useConsentSession(dossier?.patient.accessExpiresAt);
+  // Expiry comes from the server grant (dossier.consent, then polled /consent/check).
+  const consentSession = useConsentSession(dossier?.patient.accessExpiresAt || undefined, undefined, {
+    patientId: dossier && !dossier.locked ? id : undefined,
+  });
+  const [extending, setExtending] = useState(false);
+  const handleRequestExtension = async () => {
+    setExtending(true);
+    const res = await consentSession.requestExtension();
+    setExtending(false);
+    showToast(res.message, res.ok ? "success" : "error");
+  };
 
   const { patient, encounters, interactions } = dossier || {
     patient: null,
@@ -189,7 +201,9 @@ export default function DoctorDossierPage({ params }: PageProps) {
       <div className="flex flex-col items-center justify-center h-full text-center py-20 px-4 space-y-3">
         <AlertTriangle className="h-10 w-10 text-red-500" />
         <h2 className="text-lg font-bold text-foreground">Patient Not Found</h2>
-        <p className="text-xs text-muted-foreground">The requested medical record could not be loaded.</p>
+        <p className="text-xs text-muted-foreground">
+          {error ? errorMessage(error) : "The requested medical record could not be loaded."}
+        </p>
         <Button size="sm" onClick={() => router.push("/doctor/queue")}>Return to Queue</Button>
       </div>
     );
@@ -234,6 +248,28 @@ export default function DoctorDossierPage({ params }: PageProps) {
 
       {/* Clinical Summary Card */}
       <ClinicalSummaryCard patient={patient} latestEncounter={encounters[0]} />
+
+      {/* Server-issued consent window */}
+      <div className="px-5 py-2 border-b border-border bg-white flex items-center gap-3 text-xs shrink-0" data-testid="consent-strip">
+        <span className="font-semibold text-foreground">
+          Consent: {consentSession.isExpired ? (consentSession.serverMessage || "Expired") : `${consentSession.formatted} left`}
+        </span>
+        {consentSession.expiresAt && (
+          <span className="text-muted-foreground">
+            expires {new Date(consentSession.expiresAt).toLocaleString()}
+          </span>
+        )}
+        {consentSession.isBreakGlass && (
+          <span className="font-bold text-red-700">BREAK-GLASS</span>
+        )}
+        {consentSession.error && <span className="text-red-600">{consentSession.error}</span>}
+        <DemoDataBadge label="Demo data: vitals & interactions" className="ml-auto" />
+        {consentSession.grantId && !consentSession.isBreakGlass && (
+          <Button size="sm" variant="outline" className="text-xs h-7" disabled={extending} onClick={handleRequestExtension}>
+            {extending ? "Requesting…" : "Request extension"}
+          </Button>
+        )}
+      </div>
 
       {/* Dual-Pane Workspace */}
       <div className="flex-1 flex overflow-hidden relative">

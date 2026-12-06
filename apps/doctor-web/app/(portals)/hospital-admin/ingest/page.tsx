@@ -31,6 +31,7 @@ import {
   type StagingRecord,
 } from "@/lib/api-client";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 export default function HospitalAdminIngestPage() {
   const { showToast } = useToast();
   const [records, setRecords] = useState<StagingRecord[]>([]);
@@ -166,7 +167,7 @@ export default function HospitalAdminIngestPage() {
             <div className="h-8 w-8 rounded-lg bg-indigo-100 flex items-center justify-center text-indigo-700">
               <Database className="h-4 w-4" />
             </div>
-            <h1 className="text-xl font-bold text-foreground">Quarantine Ingestion Review Queue</h1>
+            <h1 className="text-xl font-bold text-foreground">Quarantine Ingestion Review Queue<DemoDataBadge className="ml-2 align-middle" /></h1>
           </div>
           <p className="text-xs text-muted-foreground">
             Hospital Administration · Safe Ingestion Gate for External Hospital FHIR, CSV & Lab PDF Feeds

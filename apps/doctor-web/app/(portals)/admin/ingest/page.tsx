@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { extractPrescription, type ExtractionResponse } from "@/lib/api-client";
 import type { MedicationRequest } from "@sehatkosh/types";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 type IngestStep = 1 | 2 | 3 | 4 | 5;
 
 interface ExtractedField {
@@ -203,7 +204,7 @@ export default function AdminIngestPage() {
           <div className="h-8 w-8 rounded-lg bg-amber-100 flex items-center justify-center">
             <Upload className="h-4 w-4 text-amber-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Paper Ingestion &amp; OCR Desk</h1>
+          <h1 className="text-xl font-bold text-foreground">Paper Ingestion &amp; OCR Desk<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">
           Digitize physical prescriptions and hospital records via OCR → FHIR R4 pipeline

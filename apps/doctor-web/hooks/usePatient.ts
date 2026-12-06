@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getPatientDossier } from "@/lib/api-client";
+import { currentProfileId } from "@/lib/session";
 import {
   getPatientById,
   getEncountersByPatientId,
@@ -17,7 +18,7 @@ export interface PatientDossier {
   reason?: string;
 }
 
-export function usePatient(patientId: string, physicianId: string = "dr-001") {
+export function usePatient(patientId: string, physicianId: string = currentProfileId()) {
   return useQuery<PatientDossier, Error>({
     queryKey: ["patient", patientId, physicianId],
     queryFn: async () => {
@@ -41,7 +42,8 @@ export function usePatient(patientId: string, physicianId: string = "dr-001") {
         activeDrugCount: 1,
         hasContraindication: false,
         accessStatus: (dossierRes.consent?.status as any) || (dossierRes.locked ? "expired" : "active"),
-        accessExpiresAt: dossierRes.consent?.expires_at || new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+        // Server grant only — no client-side default duration.
+        accessExpiresAt: dossierRes.consent?.expires_at || "",
         vitalsStatus: "normal",
         lastHR: 76,
         lastSpO2: 98,
@@ -84,7 +86,7 @@ export function usePatient(patientId: string, physicianId: string = "dr-001") {
           medicalId: dossierRes.patient?.mrn || fallbackPatient.medicalId,
           bloodGroup: dossierRes.patient?.blood_group || fallbackPatient.bloodGroup,
           accessStatus: dossierRes.consent?.status === "active" ? "active" : fallbackPatient.accessStatus,
-          accessExpiresAt: dossierRes.consent?.expires_at || fallbackPatient.accessExpiresAt,
+          accessExpiresAt: dossierRes.consent?.expires_at ?? fallbackPatient.accessExpiresAt,
         },
         encounters: liveEncounters,
         interactions,

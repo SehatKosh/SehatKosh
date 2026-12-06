@@ -30,6 +30,8 @@ import {
   TELEMETRY_PROVENANCE_LABEL,
   TELEMETRY_STATE_TEXT,
   formatLastUpdated,
+  isManualMetric,
+  type TelemetryMetric,
 } from "../../services/telemetryService";
 
 interface TelemetrySyncModalProps {
@@ -73,13 +75,17 @@ export function TelemetrySyncModal({ visible, onClose }: TelemetrySyncModalProps
     : isHealthConnected
     ? "#38BDF8"
     : "#F59E0B";
-  const provenanceLabel = telemetry.provenance
+  const latestEntry = Object.entries(telemetry.measuredAt ?? {})
+    .filter((e): e is [string, string] => !!e[1])
+    .sort((a, b) => a[1].localeCompare(b[1]))
+    .pop();
+  const latestMeasured = latestEntry?.[1];
+  const latestIsManual = !!latestEntry && isManualMetric(telemetry.manualMetrics, latestEntry[0] as TelemetryMetric);
+  const provenanceLabel = latestIsManual
+    ? "Manual"
+    : telemetry.provenance
     ? TELEMETRY_PROVENANCE_LABEL[telemetry.provenance]
     : null;
-  const latestMeasured = Object.values(telemetry.measuredAt ?? {})
-    .filter((v): v is string => !!v)
-    .sort()
-    .pop();
   const lastUpdated = formatLastUpdated(latestMeasured);
 
   return (

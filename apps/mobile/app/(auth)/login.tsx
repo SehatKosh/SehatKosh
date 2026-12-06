@@ -5,7 +5,7 @@ import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from "rea
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SehatKoshLogo } from "../../components/SehatKoshLogo";
 import { usePatient } from "../../context/PatientContext";
-import { listProfiles, ProfileListItem } from "../../services/apiClient";
+import { ApiError, isOfflineError, listProfiles, ProfileListItem } from "../../services/apiClient";
 import { ActiveProfile, FALLBACK_PROFILE_ID } from "../../services/session";
 
 const CACHE_KEY = "@sehatkosh/profiles_cache";
@@ -23,6 +23,7 @@ export default function LoginScreen() {
   const { selectProfile } = usePatient();
   const [profiles, setProfiles] = useState<ProfileListItem[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Banner title: network/timeout → "Can't reach the server"; HTTP errors → status-specific text. */
   const [offline, setOffline] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState(false);
 
@@ -35,7 +36,16 @@ export default function LoginScreen() {
       setFromCache(false);
       AsyncStorage.setItem(CACHE_KEY, JSON.stringify(list)).catch(() => {});
     } catch (err: unknown) {
-      setOffline((err as Error)?.message || "Server unreachable");
+      const status = err instanceof ApiError ? err.status : 0;
+      setOffline(
+        isOfflineError(err)
+          ? "Can't reach the server"
+          : !(err instanceof ApiError)
+          ? "Couldn't load profiles"
+          : status >= 500
+          ? `Server error (HTTP ${status})`
+          : `Couldn't load profiles (HTTP ${status})`
+      );
       try {
         const raw = await AsyncStorage.getItem(CACHE_KEY);
         const cached = raw ? (JSON.parse(raw) as ProfileListItem[]) : [];
@@ -87,7 +97,7 @@ export default function LoginScreen() {
         <View className="mt-6 flex-row items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
           <WifiOff color="#B45309" size={16} />
           <View className="flex-1">
-            <Text className="text-sm font-semibold text-amber-800">Can't reach the server</Text>
+            <Text className="text-sm font-semibold text-amber-800">{offline}</Text>
             <Text className="mt-0.5 text-xs text-amber-700">
               {fromCache ? "Showing profiles from the last successful connection." : "No saved profile list yet."} You can still use records saved on this phone.
             </Text>

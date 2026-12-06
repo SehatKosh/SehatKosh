@@ -31,6 +31,8 @@ import {
   TELEMETRY_PROVENANCE_LABEL,
   TelemetryMetric,
   formatLastUpdated,
+  isManualMetric,
+  telemetryStatusLabel,
   toLocalDateKey,
 } from "../../services/telemetryService";
 
@@ -104,16 +106,20 @@ export default function ActivityScreen() {
     return null;
   };
 
-  const buildHistoryRows = (formatDay: (d: Day) => string | null) =>
+  /** Per-day source label; manual entries read "Manual", never the device name. */
+  const daySourceLabel = (d: Day, metric: TelemetryMetric): string =>
+    isManualMetric(d.manualMetrics, metric) || d.source === "Manual Entry" ? "Manual" : d.source;
+
+  const buildHistoryRows = (metric: TelemetryMetric, formatDay: (d: Day) => string | null) =>
     dailyRollup
       .map((d) => {
         const val = formatDay(d);
         return val
-          ? { date: d.date, dateLabel: relativeDayLabel(d.date), value: val, source: d.source }
+          ? { date: d.date, dateLabel: relativeDayLabel(d.date), value: val, source: daySourceLabel(d, metric) }
           : null;
       })
       .filter(
-        (x): x is { date: string; dateLabel: string; value: string; source: Day["source"] } =>
+        (x): x is { date: string; dateLabel: string; value: string; source: string } =>
           x !== null
       );
 
@@ -135,16 +141,19 @@ export default function ActivityScreen() {
     if (liveValue) {
       const updated = metric ? formatLastUpdated(telemetry.measuredAt?.[metric]) : null;
       const base = updated ?? "Today";
-      const sublabel = provenanceTag ? `${base} · ${provenanceTag}` : base;
+      const tag = isManualMetric(telemetry.manualMetrics, metric) ? "Manual" : provenanceTag;
+      const sublabel = tag ? `${base} · ${tag}` : base;
       return { value: liveValue, sublabel, isToday: true, hasValue: true };
     }
     const latest = latestSaved(pick);
     if (latest) {
       const formatted = formatDay(latest.day);
       if (formatted) {
+        const dayLabel = relativeDayLabel(latest.day.date);
+        const manual = metric ? daySourceLabel(latest.day, metric) === "Manual" : false;
         return {
           value: formatted,
-          sublabel: relativeDayLabel(latest.day.date),
+          sublabel: manual ? `${dayLabel} · Manual` : dayLabel,
           isToday: latest.day.date === todayKey,
           hasValue: true,
         };
@@ -258,7 +267,7 @@ export default function ActivityScreen() {
       series7d: hr7d,
       series30d: hr30d,
       recentReadings: [],
-      history: buildHistoryRows((d) => {
+      history: buildHistoryRows("heartRate", (d) => {
         if (!validNum(d.restingHr)) return null;
         const range =
           validNum(d.minHr) && validNum(d.maxHr) && d.minHr !== d.maxHr
@@ -279,7 +288,7 @@ export default function ActivityScreen() {
       series7d: spo27d,
       series30d: spo230d,
       recentReadings: [],
-      history: buildHistoryRows((d) => (validNum(d.avgSpo2) ? `${d.avgSpo2}%` : null)),
+      history: buildHistoryRows("spo2", (d) => (validNum(d.avgSpo2) ? `${d.avgSpo2}%` : null)),
     },
     bp: {
       id: "bp",
@@ -293,7 +302,7 @@ export default function ActivityScreen() {
       series7d: bp7d,
       series30d: bp30d,
       recentReadings: [],
-      history: buildHistoryRows((d) => {
+      history: buildHistoryRows("bloodPressure", (d) => {
         const v = fmtBpDay(d);
         return v ? `${v} mmHg` : null;
       }),
@@ -310,7 +319,7 @@ export default function ActivityScreen() {
       series7d: sleep7d,
       series30d: sleep30d,
       recentReadings: [],
-      history: buildHistoryRows(fmtSleepDay),
+      history: buildHistoryRows("sleep", fmtSleepDay),
     },
     steps: {
       id: "steps",
@@ -329,7 +338,7 @@ export default function ActivityScreen() {
       series7d: dist7d,
       series30d: dist30d,
       recentReadings: [],
-      history: buildHistoryRows((d) =>
+      history: buildHistoryRows("steps", (d) =>
         validNum(d.distanceKm) || validNum(d.steps)
           ? `${d.distanceKm} KM · ${d.steps.toLocaleString()} steps`
           : null
@@ -347,7 +356,7 @@ export default function ActivityScreen() {
       series7d: gluc7d,
       series30d: gluc30d,
       recentReadings: [],
-      history: buildHistoryRows((d) =>
+      history: buildHistoryRows("glucose", (d) =>
         validNum(d.bloodGlucose) ? `${d.bloodGlucose} mg/dL` : null
       ),
     },
@@ -395,25 +404,14 @@ export default function ActivityScreen() {
   const platformName = Platform.OS === "ios" ? "Apple Health" : "Health Connect";
 
   const conn = telemetry.connectionState;
-  const syncPillText = isSyncing
-    ? "Syncing..."
-    : conn === "error"
-    ? "Sync error"
-    : conn === "unavailable"
-    ? "Unavailable"
-    : conn === "denied"
-    ? "Denied"
-    : conn === "partial_grant"
-    ? "Partial access"
-    : conn === "connected_no_data"
-    ? "No data yet"
-    : isHealthConnected
-    ? platformName
-    : conn === "needs_permission"
-    ? "Grant access"
-    : hasEverConnected
-    ? "Disconnected"
-    : "Connect Watch";
+  const syncPillText = telemetryStatusLabel({
+    conn,
+    isSyncing,
+    isHealthConnected,
+    hasEverConnected,
+    connectedLabel: platformName,
+    neverConnectedLabel: "Connect Watch",
+  });
 
   const syncPillColor = isSyncing
     ? "#38BDF8"

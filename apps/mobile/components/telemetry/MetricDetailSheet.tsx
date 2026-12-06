@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -58,6 +58,14 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
   const [showLogInput, setShowLogInput] = useState(false);
   const [logValue, setLogValue] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+
+  // Fresh manual-entry state on every open / metric switch (no SpO2 value leaking into Glucose).
+  const metricId = data?.id ?? null;
+  useEffect(() => {
+    setShowLogInput(false);
+    setLogValue("");
+    setIsSaving(false);
+  }, [metricId]);
 
   if (!data) return null;
 
@@ -308,6 +316,7 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                   <ScrollView
                     style={styles.historyScroll}
                     nestedScrollEnabled
+                    keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={historyRows.length > 4}
                   >
                     {historyRows.map((row, idx) => (

@@ -52,6 +52,7 @@ import {
   isGrantedState,
   type TelemetryConnectionState,
   type TelemetryMeasuredAt,
+  type TelemetryManualMetrics,
   type TelemetryProvenance,
   setHealthConnectedStatus,
   SevenDayBaseline,
@@ -94,6 +95,7 @@ export interface PatientTelemetry {
   dataSource?: "health_connect" | "healthkit" | "manual" | "simulated" | "fallback";
   provenance?: TelemetryProvenance;
   measuredAt?: TelemetryMeasuredAt;
+  manualMetrics?: TelemetryManualMetrics;
   connectionState?: TelemetryConnectionState;
   connectionError?: string | null;
 }
@@ -455,6 +457,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         dataSource: snap.dataSource,
         provenance: snap.provenance,
         measuredAt: snap.measuredAt,
+        manualMetrics: snap.manualMetrics,
         connectionState: snap.connectionState,
         connectionError: snap.connectionError ?? null,
       }));
@@ -534,6 +537,7 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         dataSource: snapshot.dataSource,
         provenance: snapshot.provenance,
         measuredAt: snapshot.measuredAt,
+        manualMetrics: snapshot.manualMetrics,
       }));
       setDailyRollup(rollup);
       setSevenDayBaseline(computeSevenDayBaseline(rollup));

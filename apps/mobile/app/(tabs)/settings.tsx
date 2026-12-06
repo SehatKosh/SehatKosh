@@ -11,7 +11,6 @@ import {
   Server,
   ShieldCheck,
   Sun,
-  Watch,
 } from "lucide-react-native";
 import {
   ActivityIndicator,
@@ -29,6 +28,7 @@ import { router } from "expo-router";
 import Constants from "expo-constants";
 import { ThemeMode, useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
+import { telemetryStatusLabel } from "../../services/telemetryService";
 import { useConsents } from "../../context/ConsentContext";
 import { checkForAppUpdates, type UpdateCheckResult } from "../../services/appUpdater";
 import { UpdateAvailableModal } from "../../components/UpdateAvailableModal";
@@ -156,7 +156,24 @@ function ThemeSelector() {
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, isHealthConnected, connectHealth, disconnectHealth, logout } = usePatient();
+  const {
+    patient,
+    telemetry,
+    isHealthConnected,
+    hasEverConnected,
+    isSyncing,
+    connectHealth,
+    disconnectHealth,
+    logout,
+  } = usePatient();
+  const healthStatus = telemetryStatusLabel({
+    conn: telemetry.connectionState,
+    isSyncing,
+    isHealthConnected,
+    hasEverConnected,
+    connectedLabel: "Connected",
+    neverConnectedLabel: "Not connected",
+  });
   const { consents, pending } = useConsents();
 
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
@@ -244,7 +261,8 @@ export default function SettingsScreen() {
           <SettingRow
             icon={<Activity size={19} color="#10B981" />}
             title="Health Connect"
-            detail={isHealthConnected ? "Connected" : "Not connected"}
+            detail={healthStatus}
+            isLast
             control={
               <Switch
                 value={isHealthConnected}
@@ -256,12 +274,6 @@ export default function SettingsScreen() {
                 thumbColor={isHealthConnected ? "#10B981" : "#F1F5F9"}
               />
             }
-          />
-          <SettingRow
-            icon={<Watch size={19} color="#0284C7" />}
-            title="Smart Watch"
-            detail="Fitbit Charge 6 paired"
-            isLast
           />
         </View>
 

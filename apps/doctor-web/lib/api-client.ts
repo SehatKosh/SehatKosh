@@ -21,6 +21,8 @@ import type {
   ExtractionResponse,
   ExtractionMetadata,
   FHIRBundle,
+  ConsentGrant as SharedConsentGrant,
+  ConsentRequest as SharedConsentRequest,
 } from "@sehatkosh/types";
 import {
   MOCK_QUORUM_ACTIONS,
@@ -430,32 +432,9 @@ export interface ConsentCheckResult {
   message?: string | null;
 }
 
-export interface ConsentGrant {
-  id: string;
-  patient_id: string;
-  physician_id: string;
-  status: string;
-  granted_at: string;
-  expires_at: string;
-  is_break_glass: boolean;
-  justification?: string | null;
-  revoked_at?: string | null;
-  request_id?: string | null;
-}
+export type ConsentGrant = SharedConsentGrant;
 
-export interface ConsentRequestRecord {
-  id: string;
-  patient_id: string;
-  doctor_id: string;
-  requested_by: string;
-  kind: string;
-  status: string;
-  reason?: string | null;
-  created_at: string;
-  resolved_at?: string | null;
-  source_grant_id?: string | null;
-  grant_id?: string | null;
-}
+export type ConsentRequestRecord = SharedConsentRequest;
 
 /** GET /api/v1/consent/check — the only source of truth for grant expiry. */
 export async function checkConsent(

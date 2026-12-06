@@ -10,7 +10,8 @@ import type { ClinicalEncounter } from "./mockRecords";
 export const LOCAL_RECORDS_KEY_PREFIX = "@sehatkosh/records/v2/";
 export const recordsKey = (profileId: string) => `${LOCAL_RECORDS_KEY_PREFIX}${profileId}`;
 
-export type SyncState = "local" | "queued" | "synced" | "failed";
+export type { SyncState } from "@sehatkosh/types";
+import type { SyncState } from "@sehatkosh/types";
 
 export interface PendingAttachment {
   fileUri: string;

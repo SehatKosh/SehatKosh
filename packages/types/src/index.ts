@@ -144,3 +144,98 @@ export interface DoctorAccessConsent {
   grantedAt: string;
   expiresAt: string;
 }
+
+// ─── Shared API contracts (mirror services/backend schemas) ─────────────────
+
+/** Canonical backend profile roles (profiles.role). */
+export type UserRole =
+  | "patient"
+  | "doctor"
+  | "registrar"
+  | "hospital_admin"
+  | "super_admin"
+  | "researcher";
+
+/** GET /api/v1/profiles item (login picker). */
+export interface ProfilePickerItem {
+  id: string;
+  display_name: string;
+  role: UserRole;
+}
+
+/** GET /api/v1/profiles/{id} — single canonical profile. */
+export interface CanonicalProfile extends ProfilePickerItem {
+  facility_id?: string | null;
+  specialty?: string | null;
+  is_demo: boolean;
+  mrn?: string | null;
+  age?: number | null;
+  gender?: string | null;
+  blood_group?: string | null;
+  allergies: string[];
+  phone?: string | null;
+  cnic?: string | null;
+}
+
+export type ConsentRequestStatus = "pending" | "approved" | "denied" | "expired" | "revoked";
+export type ConsentRequestKind = "access" | "extension";
+export type ConsentGrantStatus = "active" | "expired" | "revoked";
+
+/** ConsentRequestRead. */
+export interface ConsentRequest {
+  id: string;
+  patient_id: string;
+  doctor_id: string;
+  requested_by: string;
+  kind: ConsentRequestKind;
+  status: ConsentRequestStatus;
+  reason?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+  source_grant_id?: string | null;
+  grant_id?: string | null;
+}
+
+/** ConsentGrantRead. */
+export interface ConsentGrant {
+  id: string;
+  patient_id: string;
+  physician_id: string;
+  status: ConsentGrantStatus;
+  granted_at: string;
+  expires_at: string;
+  is_break_glass: boolean;
+  justification?: string | null;
+  revoked_at?: string | null;
+  request_id?: string | null;
+}
+
+/** EncounterRead (POST/GET /api/v1/encounters). */
+export interface Encounter {
+  id: string;
+  patient_id: string;
+  facility_id?: string | null;
+  practitioner_id?: string | null;
+  parent_encounter_id?: string | null;
+  physician_name?: string | null;
+  facility_name?: string | null;
+  encounter_date: string;
+  encounter_class: string;
+  triage_priority: string;
+  source_type: string;
+  verification_status: string;
+  status: "IN_PROGRESS" | "FINALIZED" | "AMENDED" | string;
+  soap_subjective?: string | null;
+  soap_objective?: string | null;
+  soap_assessment?: Record<string, unknown> | null;
+  soap_plan?: string | null;
+  soap_notes?: Record<string, unknown> | null;
+  vitals_snapshot?: Record<string, unknown> | null;
+  fhir_bundle: FHIRBundle | Record<string, unknown>;
+  document_s3_key?: string | null;
+  created_at: string;
+  finalized_at?: string | null;
+}
+
+/** Local-first record sync lifecycle (mobile). */
+export type SyncState = "local" | "queued" | "synced" | "failed";

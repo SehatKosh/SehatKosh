@@ -4,6 +4,9 @@ import type {
   MedicationRequest,
   VitalSignObservation,
   FHIRBundle,
+  ProfilePickerItem,
+  ConsentRequest,
+  ConsentGrant,
 } from "@sehatkosh/types";
 import {
   ClinicalEncounter,
@@ -800,11 +803,7 @@ export const getTelemetrySummary = async (
 
 // ─── Profiles (login picker) ──────────────────────────────────────────────────
 
-export interface ProfileListItem {
-  id: string;
-  display_name: string;
-  role: string;
-}
+export type ProfileListItem = ProfilePickerItem;
 
 export interface ProfileDetail extends ProfileListItem {
   facility_id?: string | null;
@@ -825,31 +824,9 @@ export const getProfileDetail = (profileId: string): Promise<ProfileDetail> =>
 
 // ─── Consent (polling requests + grants) ──────────────────────────────────────
 
-export interface ConsentRequestDto {
-  id: string;
-  patient_id: string;
-  doctor_id: string;
-  requested_by: string;
-  kind: "access" | "extension" | string;
-  status: "pending" | "approved" | "denied" | "expired" | "revoked" | string;
-  reason?: string | null;
-  created_at: string;
-  resolved_at?: string | null;
-  source_grant_id?: string | null;
-  grant_id?: string | null;
-}
+export type ConsentRequestDto = ConsentRequest;
 
-export interface ConsentGrantDto {
-  id: string;
-  patient_id: string;
-  physician_id: string;
-  status: string;
-  granted_at: string;
-  expires_at: string;
-  is_break_glass: boolean;
-  revoked_at?: string | null;
-  request_id?: string | null;
-}
+export type ConsentGrantDto = ConsentGrant;
 
 export interface ConsentCheckDto {
   active: boolean;

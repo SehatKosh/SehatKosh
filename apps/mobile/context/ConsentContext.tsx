@@ -65,7 +65,8 @@ function expiresLabel(iso?: string | null): string | undefined {
   if (ms <= 0) return "Expired";
   const h = Math.floor(ms / 3_600_000);
   const m = Math.floor((ms % 3_600_000) / 60_000);
-  return `Ends in ${h}h ${m}m`;
+  const at = new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return h > 0 ? `Ends in ${h}h ${m}m (${at})` : `Ends in ${m}m (${at})`;
 }
 
 async function toEntries(rows: ConsentRequestDto[], patientId: string): Promise<ConsentEntry[]> {
@@ -178,8 +179,13 @@ export function ConsentProvider({ children }: { children: React.ReactNode }) {
   const approve = useCallback(
     (id: string) =>
       act(
-        () => approveConsentRequest(id),
-        (prev) => prev.map((c) => (c.id === id ? { ...c, status: "approved", expiresLabel: "Ends in 24h" } : c))
+        async () => {
+          // Label from the server's real expires_at, never a hardcoded window.
+          const grant = await approveConsentRequest(id);
+          const label = expiresLabel(grant?.expires_at);
+          setConsents((prev) => prev.map((c) => (c.id === id ? { ...c, expiresLabel: label } : c)));
+        },
+        (prev) => prev.map((c) => (c.id === id ? { ...c, status: "approved", expiresLabel: undefined } : c))
       ),
     [act]
   );

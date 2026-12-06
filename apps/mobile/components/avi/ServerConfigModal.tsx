@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -172,6 +174,12 @@ export function ServerConfigModal({
       animationType="fade"
       onRequestClose={onClose}
     >
+      {/* Modal windows don't get adjustResize on Android, so pad on both platforms
+          to keep Test / Save above the keyboard. */}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
       <TouchableWithoutFeedback onPress={onClose}>
         <View style={styles.backdrop}>
           <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
@@ -464,6 +472,7 @@ export function ServerConfigModal({
           </TouchableWithoutFeedback>
         </View>
       </TouchableWithoutFeedback>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -514,6 +523,8 @@ const styles = StyleSheet.create({
   },
   scrollBody: {
     maxHeight: 360,
+    // Let the form shrink when the keyboard is up so the action row stays on screen.
+    flexShrink: 1,
   },
   helperText: {
     fontSize: 12,

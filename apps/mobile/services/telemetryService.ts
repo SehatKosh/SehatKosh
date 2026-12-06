@@ -18,6 +18,8 @@ export type { TelemetryConnectionState, TelemetryProvenance };
 export type TelemetryMetric = "steps" | "heartRate" | "spo2" | "bloodPressure" | "sleep" | "glucose";
 /** Local ISO timestamp (with offset) of the newest source record per metric. */
 export type TelemetryMeasuredAt = Partial<Record<TelemetryMetric, string>>;
+/** Local-only: metrics whose current value was typed in by the user (not synced to backend). */
+export type TelemetryManualMetrics = Partial<Record<TelemetryMetric, true>>;
 
 export const HEALTH_CONNECTED_STORAGE_KEY = "@sehatkosh/health_connected";
 export const HAS_EVER_CONNECTED_TELEMETRY_KEY = "@sehatkosh/has_ever_connected_telemetry";
@@ -49,6 +51,7 @@ export interface UnifiedTelemetrySnapshot {
   /** live = read just now, cached = stored copy, simulated = demo values. */
   provenance?: TelemetryProvenance;
   measuredAt?: TelemetryMeasuredAt;
+  manualMetrics?: TelemetryManualMetrics;
   connectionState?: TelemetryConnectionState;
   connectionError?: string | null;
 }
@@ -69,6 +72,7 @@ export interface DailyTelemetrySummary {
   source: "Health Connect" | "Apple Health" | "Manual Entry" | "Demo Baseline";
   /** Present only for metrics backed by real source records. */
   measuredAt?: TelemetryMeasuredAt;
+  manualMetrics?: TelemetryManualMetrics;
 }
 
 export interface SevenDayBaseline {
@@ -224,15 +228,19 @@ const GRANTED_STATES: TelemetryConnectionState[] = [
 export const isGrantedState = (s: TelemetryConnectionState | undefined | null): boolean =>
   !!s && GRANTED_STATES.includes(s);
 
-function countGrantedRead(granted: unknown): number {
-  if (!Array.isArray(granted)) return 0;
+function grantedReadTypeSet(granted: unknown): Set<string> {
   const types = new Set<string>();
+  if (!Array.isArray(granted)) return types;
   for (const g of granted) {
     if (g?.accessType === "read" && (HC_READ_RECORD_TYPES as readonly string[]).includes(g?.recordType)) {
       types.add(g.recordType);
     }
   }
-  return types.size;
+  return types;
+}
+
+function countGrantedRead(granted: unknown): number {
+  return grantedReadTypeSet(granted).size;
 }
 
 function stateFromGrantCount(granted: number, requested: number): TelemetryConnectionState {
@@ -308,6 +316,30 @@ export const TELEMETRY_STATE_TEXT: Record<TelemetryConnectionState, string> = {
   connected_with_data: "Connected",
   error: "Could not read health data",
 };
+
+/**
+ * Short integration status shared by the Activity sync pill and Settings so both
+ * screens always agree (e.g. a partial grant reads "Partial access" everywhere).
+ */
+export function telemetryStatusLabel(o: {
+  conn?: TelemetryConnectionState;
+  isSyncing?: boolean;
+  isHealthConnected: boolean;
+  hasEverConnected: boolean;
+  connectedLabel: string;
+  neverConnectedLabel: string;
+}): string {
+  const { conn } = o;
+  if (o.isSyncing) return "Syncing...";
+  if (conn === "error") return "Sync error";
+  if (conn === "unavailable") return "Unavailable";
+  if (conn === "denied") return "Denied";
+  if (conn === "partial_grant") return "Partial access";
+  if (conn === "connected_no_data") return "No data yet";
+  if (o.isHealthConnected) return o.connectedLabel;
+  if (conn === "needs_permission") return "Grant access";
+  return o.hasEverConnected ? "Disconnected" : o.neverConnectedLabel;
+}
 
 /** Three distinct provenance labels; cached is never shown as simulated. */
 export const TELEMETRY_PROVENANCE_LABEL: Record<TelemetryProvenance, string> = {
@@ -447,6 +479,31 @@ function mergeMeasuredAt(
   return { ...(existing ?? {}), ...(incoming ?? {}) };
 }
 
+/**
+ * Keeps manual flags unless the incoming (device) data supplied a fresh value for
+ * that metric; incoming manual flags always win.
+ */
+function mergeManualMetrics(
+  existing: TelemetryManualMetrics | undefined,
+  incoming: TelemetryManualMetrics | undefined,
+  incomingMeasuredAt: TelemetryMeasuredAt | undefined
+): TelemetryManualMetrics | undefined {
+  const out: TelemetryManualMetrics = { ...(existing ?? {}) };
+  for (const k of Object.keys(incomingMeasuredAt ?? {}) as TelemetryMetric[]) {
+    if (!incoming?.[k]) delete out[k];
+  }
+  Object.assign(out, incoming ?? {});
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** True when the metric's current value came from manual entry. */
+export function isManualMetric(
+  manual: TelemetryManualMetrics | undefined,
+  metric: TelemetryMetric | undefined
+): boolean {
+  return !!(metric && manual?.[metric]);
+}
+
 const STEP_LENGTH_KM = 0.00075;
 const KCAL_PER_STEP = 0.044;
 
@@ -518,6 +575,7 @@ export function mergeDailySummaries(
         ? existing.source
         : incoming.source,
     measuredAt: mergeMeasuredAt(existing.measuredAt, incoming.measuredAt),
+    manualMetrics: mergeManualMetrics(existing.manualMetrics, incoming.manualMetrics, incoming.measuredAt),
   };
 }
 
@@ -550,6 +608,7 @@ export function mergeTelemetrySnapshots(
     sleepDuration: pickVital(incoming.sleepDuration, previous.sleepDuration),
     glucoseMgDl: pickVital(incoming.glucoseMgDl, previous.glucoseMgDl),
     measuredAt: mergeMeasuredAt(previous.measuredAt, incoming.measuredAt),
+    manualMetrics: mergeManualMetrics(previous.manualMetrics, incoming.manualMetrics, incoming.measuredAt),
   };
 }
 
@@ -1055,7 +1114,13 @@ interface ReadTracker {
   calls: number;
   failures: number;
   firstError: string | null;
+  /** Read-granted record types; null = unknown (read everything, legacy behaviour). */
+  granted: Set<string> | null;
 }
+
+/** False when we know the type isn't granted, so we skip it instead of triggering a SecurityException. */
+const canRead = (recordType: string, tracker?: ReadTracker): boolean =>
+  !tracker?.granted || tracker.granted.has(recordType);
 
 /** Reads all pages of a Health Connect record type (handles v1 array & v2+ {records,pageToken}). */
 async function readAllHealthConnectRecords(
@@ -1085,6 +1150,7 @@ async function safeReadAll(
   timeRangeFilter: { operator: string; startTime: string; endTime: string },
   tracker?: ReadTracker
 ): Promise<any[]> {
+  if (!canRead(recordType, tracker)) return [];
   if (tracker) tracker.calls++;
   try {
     return await readAllHealthConnectRecords(recordType, timeRangeFilter);
@@ -1104,6 +1170,7 @@ async function safeAggregate(
   timeRangeFilter: { operator: string; startTime: string; endTime: string },
   tracker?: ReadTracker
 ): Promise<any | null> {
+  if (!canRead(recordType, tracker)) return null;
   if (tracker) tracker.calls++;
   try {
     return await HealthConnect.aggregateRecord({ recordType, timeRangeFilter });
@@ -1134,7 +1201,13 @@ export async function fetchHealthConnectHistory(
 ): Promise<HealthConnectHistoryResult> {
   const now = new Date();
   const todayKey = toLocalDateKey(now);
-  const tracker: ReadTracker = { calls: 0, failures: 0, firstError: null };
+  let granted: Set<string> | null = null;
+  try {
+    granted = grantedReadTypeSet(await HealthConnect.getGrantedPermissions());
+  } catch (err) {
+    console.warn("[TelemetryService] getGrantedPermissions failed; reading all types:", errMessage(err));
+  }
+  const tracker: ReadTracker = { calls: 0, failures: 0, firstError: null, granted };
 
   // Day windows: [startOfDay(i), min(startOfDay(i+1), now)]
   const windows: Array<{ key: string; start: Date; end: Date }> = [];
@@ -1682,6 +1755,8 @@ export async function logManualVitals(
   if (input.spo2 != null) manualMeasured.spo2 = nowIso;
   if (hasBp) manualMeasured.bloodPressure = nowIso;
   if (input.bloodGlucose != null) manualMeasured.glucose = nowIso;
+  const manualFlags: TelemetryManualMetrics = {};
+  for (const k of Object.keys(manualMeasured) as TelemetryMetric[]) manualFlags[k] = true;
   const nextSnapshot: UnifiedTelemetrySnapshot = {
     ...baseSnapshot,
     steps: input.steps != null ? input.steps : baseSnapshot.steps,
@@ -1705,6 +1780,7 @@ export async function logManualVitals(
     snapshotDate: today,
     provenance: "live",
     measuredAt: mergeMeasuredAt(baseSnapshot.measuredAt, manualMeasured),
+    manualMetrics: { ...(baseSnapshot.manualMetrics ?? {}), ...manualFlags },
   };
 
   await AsyncStorage.setItem(LAST_TELEMETRY_STORAGE_KEY, JSON.stringify(nextSnapshot));
@@ -1734,6 +1810,7 @@ export async function logManualVitals(
         ? existingToday.source
         : "Manual Entry",
     measuredAt: mergeMeasuredAt(existingToday?.measuredAt, manualMeasured),
+    manualMetrics: { ...(existingToday?.manualMetrics ?? {}), ...manualFlags },
   };
 
   const updatedRollup = await saveDailyTelemetrySummary(todaySummary);

@@ -6,7 +6,7 @@ from app.models.department import Department
 from app.models.staff import Practitioner
 from app.models.queue import TriageQueueEntry
 from app.models.encounter import ClinicalEncounter
-from app.models.consent import ConsentGrant
+from app.models.consent import ConsentGrant, ConsentRequest
 from app.models.audit import AuditLog
 from app.models.quorum import QuorumRequest, QuorumVote
 from app.models.staging import IngestionStagingRecord
@@ -31,6 +31,7 @@ __all__ = [
     "TriageQueueEntry",
     "ClinicalEncounter",
     "ConsentGrant",
+    "ConsentRequest",
     "AuditLog",
     "QuorumRequest",
     "QuorumVote",

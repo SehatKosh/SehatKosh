@@ -12,6 +12,11 @@ import {
   registerLiveEncounter,
   registerLiveEncounters,
 } from "./mockRecords";
+import {
+  FALLBACK_PROFILE_ID,
+  getActiveProfileId,
+  identityHeaders,
+} from "./session";
 
 export const API_URL_STORAGE_KEY = "@sehatkosh/api_server_url";
 
@@ -107,9 +112,8 @@ export async function checkBackendHealth(
   }
 }
 
-export const DEFAULT_PATIENT_ID =
-  process.env.EXPO_PUBLIC_DEFAULT_PATIENT_ID ||
-  "33333333-3333-3333-3333-333333333331";
+/** @deprecated legacy env fallback; requests use the selected profile (see services/session.ts). */
+export const DEFAULT_PATIENT_ID = FALLBACK_PROFILE_ID;
 
 // ─── Custom API Error Class ───────────────────────────────────────────────────
 
@@ -125,6 +129,73 @@ export class ApiError extends Error {
     this.detail = detail || message;
     this.code = code;
   }
+}
+
+/** True when the error means "backend unreachable" (network down / timeout), not a server rejection. */
+export function isOfflineError(err: unknown): boolean {
+  return err instanceof ApiError && (err.code === "OFFLINE" || err.code === "TIMEOUT");
+}
+
+async function readErrorDetail(response: Response, fallback: string): Promise<string> {
+  try {
+    const text = await response.text();
+    if (!text) return fallback;
+    try {
+      const j = JSON.parse(text) as { detail?: unknown };
+      if (typeof j.detail === "string") return j.detail;
+      if (j.detail) return JSON.stringify(j.detail);
+    } catch {
+      return text;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+/**
+ * Single request helper: one base URL (getApiBaseUrl), identity headers from the
+ * selected profile, AbortController timeout, and typed offline/timeout errors.
+ */
+export async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 15_000
+): Promise<T> {
+  const baseUrl = await getApiBaseUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...identityHeaders(),
+        ...((init.headers as Record<string, string>) || {}),
+      },
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    if ((err as Error)?.name === "AbortError") {
+      throw new ApiError(`Request timed out after ${Math.round(timeoutMs / 1000)}s`, 408, undefined, "TIMEOUT");
+    }
+    throw new ApiError(
+      (err as Error)?.message || "Could not reach the SehatKosh server.",
+      0,
+      undefined,
+      "OFFLINE"
+    );
+  }
+  clearTimeout(timer);
+  if (!response.ok) {
+    const detail = await readErrorDetail(response, `HTTP ${response.status}`);
+    throw new ApiError(detail, response.status, detail, `HTTP_${response.status}`);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
 }
 
 // ─── Encounter & Attachment Data Payloads ─────────────────────────────────────
@@ -391,29 +462,11 @@ export function mapEncounterToClinicalEncounter(
 
 // ─── API Functions ────────────────────────────────────────────────────────────
 
-export const getMedications = async (): Promise<MedicationRequest[]> => {
-  const baseUrl = await getApiBaseUrl();
-  const response = await fetch(`${baseUrl}/prescriptions`);
-  if (!response.ok) {
-    throw new ApiError(
-      `Failed to fetch prescriptions (HTTP ${response.status})`,
-      response.status
-    );
-  }
-  return response.json();
-};
+export const getMedications = (): Promise<MedicationRequest[]> =>
+  apiFetch<MedicationRequest[]>("/prescriptions");
 
-export const getVitals = async (): Promise<VitalSignObservation[]> => {
-  const baseUrl = await getApiBaseUrl();
-  const response = await fetch(`${baseUrl}/vitals`);
-  if (!response.ok) {
-    throw new ApiError(
-      `Failed to fetch vitals (HTTP ${response.status})`,
-      response.status
-    );
-  }
-  return response.json();
-};
+export const getVitals = (): Promise<VitalSignObservation[]> =>
+  apiFetch<VitalSignObservation[]>("/vitals");
 
 /**
  * Persists a finalized clinical encounter and its FHIR bundle to POST /api/v1/encounters.
@@ -430,6 +483,7 @@ export const saveEncounter = async (
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...identityHeaders(),
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -462,13 +516,17 @@ export const saveEncounter = async (
     if ((err as Error)?.name === "AbortError") {
       throw new ApiError(
         "Network Timeout: Save encounter request timed out.",
-        408
+        408,
+        undefined,
+        "TIMEOUT"
       );
     }
     throw new ApiError(
       (err as Error)?.message ||
         "Failed to persist clinical encounter to database.",
-      0
+      0,
+      undefined,
+      "OFFLINE"
     );
   }
 };
@@ -508,6 +566,7 @@ export const uploadAttachment = async (params: {
         uploadType: FileSystem.FileSystemUploadType.MULTIPART,
         fieldName: "file",
         mimeType: params.mimeType,
+        headers: identityHeaders(),
         parameters: {
           encounter_id: params.encounterId,
           modality_category: params.modalityCategory,
@@ -560,7 +619,7 @@ export const uploadAttachment = async (params: {
  * Maps the relational response to mobile ClinicalEncounter cards and registers them into the live cache.
  */
 export const getPatientEncounters = async (
-  patientId: string = DEFAULT_PATIENT_ID
+  patientId: string = getActiveProfileId()
 ): Promise<ClinicalEncounter[]> => {
   const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
@@ -569,6 +628,7 @@ export const getPatientEncounters = async (
   try {
     const response = await fetch(`${baseUrl}/encounters/patient/${patientId}`, {
       headers: {
+        ...identityHeaders(),
         "X-Patient-Id": patientId,
       },
       signal: controller.signal,
@@ -598,13 +658,17 @@ export const getPatientEncounters = async (
     if ((err as Error)?.name === "AbortError") {
       throw new ApiError(
         "Network Timeout: Patient encounter request timed out.",
-        408
+        408,
+        undefined,
+        "TIMEOUT"
       );
     }
     throw new ApiError(
       (err as Error)?.message ||
         "Could not connect to SehatKosh backend API.",
-      0
+      0,
+      undefined,
+      "OFFLINE"
     );
   }
 };
@@ -614,7 +678,7 @@ export const getPatientEncounters = async (
  */
 export const getEncounterDetails = async (
   encounterId: string,
-  patientId: string = DEFAULT_PATIENT_ID
+  patientId: string = getActiveProfileId()
 ): Promise<ClinicalEncounter> => {
   const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
@@ -623,6 +687,7 @@ export const getEncounterDetails = async (
   try {
     const response = await fetch(`${baseUrl}/encounters/${encounterId}`, {
       headers: {
+        ...identityHeaders(),
         "X-Patient-Id": patientId,
       },
       signal: controller.signal,
@@ -651,7 +716,7 @@ export const getEncounterDetails = async (
 };
 
 export const listSessions = async (): Promise<ClinicalSession[]> => {
-  const encounters = await getPatientEncounters(DEFAULT_PATIENT_ID);
+  const encounters = await getPatientEncounters(getActiveProfileId());
   return encounters.map((enc) => ({
     id: enc.id,
     doctor: enc.doctor,
@@ -692,6 +757,7 @@ export const upsertDailyTelemetry = async (
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...identityHeaders(),
         "X-Patient-Id": payload.patient_id,
       },
       body: JSON.stringify(payload),
@@ -709,7 +775,7 @@ export const upsertDailyTelemetry = async (
 };
 
 export const getTelemetrySummary = async (
-  patientId: string = DEFAULT_PATIENT_ID,
+  patientId: string = getActiveProfileId(),
   days = 7
 ): Promise<TelemetrySummaryApiResponse> => {
   const baseUrl = await getApiBaseUrl();
@@ -717,7 +783,7 @@ export const getTelemetrySummary = async (
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
     const response = await fetch(`${baseUrl}/telemetry/${patientId}/summary?days=${days}`, {
-      headers: { "X-Patient-Id": patientId },
+      headers: { ...identityHeaders(), "X-Patient-Id": patientId },
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
@@ -731,3 +797,83 @@ export const getTelemetrySummary = async (
     throw new ApiError((err as Error)?.message || "Telemetry summary fetch failed.", 0);
   }
 };
+
+// ─── Profiles (login picker) ──────────────────────────────────────────────────
+
+export interface ProfileListItem {
+  id: string;
+  display_name: string;
+  role: string;
+}
+
+export interface ProfileDetail extends ProfileListItem {
+  facility_id?: string | null;
+  specialty?: string | null;
+  is_demo: boolean;
+  mrn?: string | null;
+  age?: number | null;
+  gender?: string | null;
+  blood_group?: string | null;
+  allergies: string[];
+}
+
+export const listProfiles = (): Promise<ProfileListItem[]> =>
+  apiFetch<ProfileListItem[]>("/profiles", {}, 8_000);
+
+export const getProfileDetail = (profileId: string): Promise<ProfileDetail> =>
+  apiFetch<ProfileDetail>(`/profiles/${profileId}`, {}, 8_000);
+
+// ─── Consent (polling requests + grants) ──────────────────────────────────────
+
+export interface ConsentRequestDto {
+  id: string;
+  patient_id: string;
+  doctor_id: string;
+  requested_by: string;
+  kind: "access" | "extension" | string;
+  status: "pending" | "approved" | "denied" | "expired" | "revoked" | string;
+  reason?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+  source_grant_id?: string | null;
+  grant_id?: string | null;
+}
+
+export interface ConsentGrantDto {
+  id: string;
+  patient_id: string;
+  physician_id: string;
+  status: string;
+  granted_at: string;
+  expires_at: string;
+  is_break_glass: boolean;
+  revoked_at?: string | null;
+  request_id?: string | null;
+}
+
+export interface ConsentCheckDto {
+  active: boolean;
+  grant_id?: string | null;
+  expires_at?: string | null;
+  is_break_glass?: boolean;
+  message?: string;
+}
+
+export const listConsentRequests = (patientId: string): Promise<ConsentRequestDto[]> =>
+  apiFetch<ConsentRequestDto[]>(`/consent/requests?patient_id=${encodeURIComponent(patientId)}`, {}, 10_000);
+
+export const checkConsent = (patientId: string, physicianId: string): Promise<ConsentCheckDto> =>
+  apiFetch<ConsentCheckDto>(
+    `/consent/check?patient_id=${encodeURIComponent(patientId)}&physician_id=${encodeURIComponent(physicianId)}`,
+    {},
+    10_000
+  );
+
+export const approveConsentRequest = (requestId: string): Promise<ConsentGrantDto> =>
+  apiFetch<ConsentGrantDto>(`/consent/requests/${requestId}/approve`, { method: "POST" });
+
+export const denyConsentRequest = (requestId: string): Promise<ConsentRequestDto> =>
+  apiFetch<ConsentRequestDto>(`/consent/requests/${requestId}/deny`, { method: "POST" });
+
+export const revokeConsentGrant = (grantId: string): Promise<ConsentGrantDto> =>
+  apiFetch<ConsentGrantDto>(`/consent/grants/${grantId}/revoke`, { method: "POST" });

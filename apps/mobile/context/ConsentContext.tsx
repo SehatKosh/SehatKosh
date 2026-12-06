@@ -1,9 +1,24 @@
-import React, { createContext, useCallback, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { AppState } from "react-native";
+import {
+  approveConsentRequest,
+  checkConsent,
+  ConsentRequestDto,
+  denyConsentRequest,
+  getProfileDetail,
+  isOfflineError,
+  listConsentRequests,
+  revokeConsentGrant,
+} from "../services/apiClient";
+import { usePatient } from "./PatientContext";
 
 export type ConsentStatus = "pending" | "approved";
 
 export type ConsentEntry = {
+  /** Consent request id (server). */
   id: string;
+  doctorId: string;
+  grantId?: string | null;
   doctor: string;
   specialty: string;
   facility: string;
@@ -16,49 +31,174 @@ export type ConsentEntry = {
 type ConsentContextValue = {
   consents: ConsentEntry[];
   pending: ConsentEntry[];
-  approve: (id: string) => void;
-  reject: (id: string) => void;
-  revoke: (id: string) => void;
+  approve: (id: string) => Promise<void>;
+  reject: (id: string) => Promise<void>;
+  revoke: (id: string) => Promise<void>;
+  refresh: () => Promise<void>;
+  isLoading: boolean;
+  /** null when last poll succeeded. */
+  error: string | null;
+  isOffline: boolean;
+  lastCheckedAt: string | null;
 };
 
-const INITIAL_CONSENTS: ConsentEntry[] = [
-  {
-    id: "c1",
-    doctor: "Dr. Ayesha Malik",
-    specialty: "Cardiology",
-    facility: "PIMS",
-    scope: "Full history · 24 hours",
-    status: "pending",
-  },
-  {
-    id: "c2",
-    doctor: "Dr. Tariq Khan",
-    specialty: "Cardiology",
-    facility: "Shifa International",
-    scope: "Full history · View only",
-    status: "approved",
-    expiresLabel: "Ends in 3h 15m",
-  },
-];
+const POLL_MS = 15_000;
+
+const doctorCache = new Map<string, { name: string; specialty: string }>();
+async function doctorInfo(doctorId: string) {
+  const hit = doctorCache.get(doctorId);
+  if (hit) return hit;
+  try {
+    const d = await getProfileDetail(doctorId);
+    const info = { name: d.display_name, specialty: d.specialty || "" };
+    doctorCache.set(doctorId, info);
+    return info;
+  } catch {
+    return { name: "Doctor", specialty: "" };
+  }
+}
+
+function expiresLabel(iso?: string | null): string | undefined {
+  if (!iso) return undefined;
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!isFinite(ms)) return undefined;
+  if (ms <= 0) return "Expired";
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  return `Ends in ${h}h ${m}m`;
+}
+
+async function toEntries(rows: ConsentRequestDto[], patientId: string): Promise<ConsentEntry[]> {
+  const out: ConsentEntry[] = [];
+  const seenActiveDoctor = new Set<string>();
+  for (const r of rows) {
+    if (r.status !== "pending" && r.status !== "approved") continue;
+    const info = await doctorInfo(r.doctor_id);
+    const base = {
+      id: r.id,
+      doctorId: r.doctor_id,
+      doctor: info.name,
+      specialty: info.specialty,
+      facility: "",
+      scope:
+        (r.kind === "extension" ? "Extend access · 24 hours" : "Full history · 24 hours") +
+        (r.reason ? ` · ${r.reason}` : ""),
+    };
+    if (r.status === "pending") {
+      out.push({ ...base, status: "pending" });
+      continue;
+    }
+    // Approved → confirm the grant is still active server-side.
+    if (seenActiveDoctor.has(r.doctor_id)) continue;
+    try {
+      const chk = await checkConsent(patientId, r.doctor_id);
+      if (!chk.active) continue;
+      seenActiveDoctor.add(r.doctor_id);
+      out.push({
+        ...base,
+        status: "approved",
+        grantId: chk.grant_id || r.grant_id,
+        expiresLabel: expiresLabel(chk.expires_at),
+      });
+    } catch {
+      // keep last known approved state if check fails transiently
+      out.push({ ...base, status: "approved", grantId: r.grant_id });
+    }
+  }
+  return out;
+}
 
 const ConsentContext = createContext<ConsentContextValue | null>(null);
 
 export function ConsentProvider({ children }: { children: React.ReactNode }) {
-  const [consents, setConsents] = useState<ConsentEntry[]>(INITIAL_CONSENTS);
+  const { profile } = usePatient();
+  const patientId = profile?.role === "patient" ? profile.id : null;
+  const [consents, setConsents] = useState<ConsentEntry[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
+  const pidRef = useRef<string | null>(patientId);
+  pidRef.current = patientId;
+
+  const refresh = useCallback(async () => {
+    const pid = pidRef.current;
+    if (!pid) {
+      setConsents([]);
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const rows = await listConsentRequests(pid);
+      const entries = await toEntries(rows, pid);
+      if (pidRef.current !== pid) return;
+      setConsents(entries);
+      setError(null);
+      setIsOffline(false);
+      setLastCheckedAt(new Date().toISOString());
+    } catch (err: unknown) {
+      setIsOffline(isOfflineError(err));
+      setError((err as Error)?.message || "Could not load consent requests");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setConsents([]);
+    setError(null);
+    if (!patientId) return;
+    refresh();
+    const t = setInterval(refresh, POLL_MS);
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") refresh();
+    });
+    return () => {
+      clearInterval(t);
+      sub.remove();
+    };
+  }, [patientId, refresh]);
+
+  const act = useCallback(
+    async (fn: () => Promise<unknown>, optimistic: (prev: ConsentEntry[]) => ConsentEntry[]) => {
+      setConsents(optimistic);
+      try {
+        await fn();
+        setError(null);
+      } catch (err: unknown) {
+        setIsOffline(isOfflineError(err));
+        setError((err as Error)?.message || "Action failed");
+      } finally {
+        await refresh();
+      }
+    },
+    [refresh]
+  );
 
   const approve = useCallback(
     (id: string) =>
-      setConsents((prev) =>
-        prev.map((c) =>
-          c.id === id ? { ...c, status: "approved", expiresLabel: "Ends in 24h" } : c
-        )
+      act(
+        () => approveConsentRequest(id),
+        (prev) => prev.map((c) => (c.id === id ? { ...c, status: "approved", expiresLabel: "Ends in 24h" } : c))
       ),
-    []
+    [act]
   );
 
-  const remove = useCallback(
-    (id: string) => setConsents((prev) => prev.filter((c) => c.id !== id)),
-    []
+  const reject = useCallback(
+    (id: string) => act(() => denyConsentRequest(id), (prev) => prev.filter((c) => c.id !== id)),
+    [act]
+  );
+
+  const revoke = useCallback(
+    async (id: string) => {
+      const entry = consents.find((c) => c.id === id);
+      if (!entry?.grantId) {
+        setError("No active grant to revoke");
+        return;
+      }
+      await act(() => revokeConsentGrant(entry.grantId!), (prev) => prev.filter((c) => c.id !== id));
+    },
+    [act, consents]
   );
 
   return (
@@ -67,8 +207,13 @@ export function ConsentProvider({ children }: { children: React.ReactNode }) {
         consents,
         pending: consents.filter((c) => c.status === "pending"),
         approve,
-        reject: remove,
-        revoke: remove,
+        reject,
+        revoke,
+        refresh,
+        isLoading,
+        error,
+        isOffline,
+        lastCheckedAt,
       }}
     >
       {children}

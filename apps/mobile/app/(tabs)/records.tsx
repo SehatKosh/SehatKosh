@@ -28,6 +28,7 @@ import {
   startAutoSyncListener,
   syncAllPendingItems,
 } from "../../services/offlineQueue";
+import { SharedBadge, SyncStateBadge } from "../../components/RecordSyncBadges";
 
 export default function RecordsScreen() {
   const insets = useSafeAreaInsets();
@@ -37,6 +38,8 @@ export default function RecordsScreen() {
     isRecordsLoading,
     recordsError,
     refreshRecords,
+    backendStatus,
+    syncSharedRecordsNow,
   } = usePatient();
   const { saved } = useLocalSearchParams<{ saved?: string }>();
 
@@ -55,23 +58,30 @@ export default function RecordsScreen() {
     }
   }, [saved]);
 
+  const loadOcrQueue = useCallback(async () => {
+    const queue = await getOfflineQueue();
+    setOfflineQueue(queue.filter((item) => item.status !== "SYNCED"));
+  }, []);
+
+  // Pull/retry: refresh server copies + retry shared uploads. Initial record load
+  // is done by PatientContext (local-first), so mount only reads the OCR queue.
   const loadData = useCallback(
     async (isPull = false) => {
       if (isPull) setIsRefreshing(true);
       try {
-        const queue = await getOfflineQueue();
-        setOfflineQueue(queue.filter((item) => item.status !== "SYNCED"));
+        await loadOcrQueue();
+        await syncSharedRecordsNow();
         await refreshRecords();
       } finally {
         if (isPull) setIsRefreshing(false);
       }
     },
-    [refreshRecords]
+    [refreshRecords, syncSharedRecordsNow, loadOcrQueue]
   );
 
   useEffect(() => {
-    loadData(false);
-  }, [loadData]);
+    loadOcrQueue();
+  }, [loadOcrQueue]);
 
   useEffect(() => {
     const unsubscribe = startAutoSyncListener(() => {
@@ -115,7 +125,18 @@ export default function RecordsScreen() {
         .filter(({ encounters: groupEncounters }) => groupEncounters.length > 0)
     : groupedRecords;
 
-  const isLiveSync = !recordsError;
+  const isLiveSync = backendStatus === "online";
+  const statusLabel =
+    backendStatus === "online"
+      ? "Server connected"
+      : backendStatus === "offline"
+      ? "Offline · saved on phone"
+      : backendStatus === "error"
+      ? "Server error"
+      : "Local only";
+  const pendingUploads = encounters.filter(
+    (e) => e.shared && (e.syncState === "queued" || e.syncState === "failed")
+  ).length;
   const topPadding = Math.max(insets.top, 16);
 
   return (
@@ -178,7 +199,7 @@ export default function RecordsScreen() {
                 { color: isLiveSync ? "#10B981" : "#EF4444" },
               ]}
             >
-              {isLiveSync ? "Synced" : "Offline"}
+              {statusLabel}
             </Text>
           </TouchableOpacity>
         </View>
@@ -287,7 +308,9 @@ export default function RecordsScreen() {
                     { color: isDark ? "#FCA5A5" : "#B91C1C" },
                   ]}
                 >
-                  Can't reach the server right now. Your saved records will appear when you're back online.
+                  {backendStatus === "offline"
+                    ? "Can't reach the server. Showing records saved on this phone; shared records will upload when you're back online."
+                    : `Server error: ${recordsError}. Records on this phone are still available.`}
                 </Text>
                 <TouchableOpacity
                   onPress={() => loadData(true)}
@@ -298,8 +321,29 @@ export default function RecordsScreen() {
               </View>
             )}
 
+            {pendingUploads > 0 && (
+              <View
+                style={[
+                  styles.offlineBanner,
+                  {
+                    backgroundColor: isDark ? "rgba(245, 158, 11, 0.15)" : "#FFFBEB",
+                    borderColor: isDark ? "#D97706" : "#FDE68A",
+                  },
+                ]}
+              >
+                <CloudOff size={16} color="#F59E0B" />
+                <Text style={[styles.offlineText, { color: isDark ? "#FCD34D" : "#B45309", flex: 1 }]}>
+                  {pendingUploads} shared record{pendingUploads > 1 ? "s" : ""} waiting to upload
+                </Text>
+                <TouchableOpacity onPress={() => loadData(true)} style={styles.syncNowBtn}>
+                  <RefreshCw size={12} color="#B45309" />
+                  <Text style={styles.syncNowText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
             {/* Loading Indicator */}
-            {isRecordsLoading && encounters.length === 0 && !recordsError && (
+            {isRecordsLoading && encounters.length === 0 && (
               <View style={styles.emptyState}>
                 <ActivityIndicator size="large" color={colors.tabBarActive} />
                 <Text
@@ -312,8 +356,7 @@ export default function RecordsScreen() {
 
             {/* Empty State */}
             {!isRecordsLoading &&
-              filteredGroups.length === 0 &&
-              !recordsError && (
+              filteredGroups.length === 0 && (
                 <View
                   style={[
                     styles.emptyState,
@@ -423,6 +466,12 @@ export default function RecordsScreen() {
                           </Text>
                         </View>
                       </View>
+                    </View>
+
+                    {/* Sync / share state */}
+                    <View style={styles.tagRow}>
+                      <SyncStateBadge state={encounter.syncState} />
+                      <SharedBadge shared={encounter.shared} />
                     </View>
 
                     {/* Tags */}

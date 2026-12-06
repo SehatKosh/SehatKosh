@@ -979,11 +979,13 @@ export async function syncDailySummaryToEmr(
     return { synced: false, reason: "Skipped synthetic Demo Baseline" };
   }
 
-  const syncKey = `${LAST_EMR_TELEMETRY_SYNC_PREFIX}${summary.date}`;
   const now = Date.now();
   const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
   try {
+    // Throttle per profile AND date so one profile's push never blocks another's.
+    const profileId = (await loadActiveProfile())?.id || patientId;
+    const syncKey = `${LAST_EMR_TELEMETRY_SYNC_PREFIX}${profileId}:${summary.date}`;
     const lastSyncStr = await AsyncStorage.getItem(syncKey);
     if (!force && lastSyncStr) {
       const lastSyncTime = Number(lastSyncStr);

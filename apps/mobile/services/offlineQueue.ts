@@ -26,6 +26,7 @@ import {
   recognizeImageWithScribe,
   ScribeOcrError,
 } from "./scribeOcr";
+import { getActiveProfileId } from "./session";
 
 export interface OfflineScanItem {
   id: string;
@@ -46,14 +47,44 @@ export interface OfflineScanItem {
   attempts?: number;
 }
 
-const STORAGE_KEY = "@sehatkosh/offline_ocr_queue";
+/** Legacy global key (pre profile-keyed storage). Migrated on first read per profile. */
+const LEGACY_STORAGE_KEY = "@sehatkosh/offline_ocr_queue";
+export const offlineQueueKey = (profileId: string) => `${LEGACY_STORAGE_KEY}/${profileId}`;
+
+const migrated = new Set<string>();
+
+/** Move any legacy global queue into the active profile's key, then delete the global key. */
+async function ensureMigrated(profileId: string): Promise<void> {
+  if (migrated.has(profileId)) return;
+  try {
+    const legacyRaw = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      const key = offlineQueueKey(profileId);
+      const currentRaw = await AsyncStorage.getItem(key);
+      const current: OfflineScanItem[] = currentRaw ? JSON.parse(currentRaw) : [];
+      const ids = new Set(current.map((i) => i.id));
+      const merged = [
+        ...current,
+        ...(Array.isArray(legacy) ? legacy : []).filter((i: OfflineScanItem) => i && !ids.has(i.id)),
+      ];
+      await AsyncStorage.setItem(key, JSON.stringify(merged));
+      await AsyncStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+    migrated.add(profileId);
+  } catch (err) {
+    console.warn("[offlineQueue] Legacy queue migration failed:", err);
+  }
+}
 
 /**
- * Retrieve all items in the offline OCR queue.
+ * Retrieve all items in the active profile's offline OCR queue.
  */
 export async function getOfflineQueue(): Promise<OfflineScanItem[]> {
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const profileId = getActiveProfileId();
+    await ensureMigrated(profileId);
+    const raw = await AsyncStorage.getItem(offlineQueueKey(profileId));
     if (!raw) return [];
     return JSON.parse(raw) as OfflineScanItem[];
   } catch (err) {
@@ -67,7 +98,9 @@ export async function getOfflineQueue(): Promise<OfflineScanItem[]> {
  */
 export async function saveOfflineQueue(queue: OfflineScanItem[]): Promise<void> {
   try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(queue));
+    const profileId = getActiveProfileId();
+    await ensureMigrated(profileId);
+    await AsyncStorage.setItem(offlineQueueKey(profileId), JSON.stringify(queue));
   } catch (err) {
     console.warn("[offlineQueue] Failed to write offline queue:", err);
   }
@@ -282,10 +315,29 @@ export async function syncOfflineItem(
   }
 }
 
+/** In-flight guard: one offline-queue sync at a time (shared by Records + auto-sync). */
+let inFlightSync: Promise<{ total: number; synced: number }> | null = null;
+
+export function isOfflineSyncInFlight(): boolean {
+  return inFlightSync !== null;
+}
+
 /**
  * Synchronize all pending items in the offline queue.
+ * Concurrent callers share the in-flight run instead of starting a duplicate.
  */
-export async function syncAllPendingItems(): Promise<{
+export function syncAllPendingItems(): Promise<{
+  total: number;
+  synced: number;
+}> {
+  if (inFlightSync) return inFlightSync;
+  inFlightSync = runSyncAllPendingItems().finally(() => {
+    inFlightSync = null;
+  });
+  return inFlightSync;
+}
+
+async function runSyncAllPendingItems(): Promise<{
   total: number;
   synced: number;
 }> {

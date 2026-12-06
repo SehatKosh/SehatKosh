@@ -96,7 +96,7 @@ export function GlobalOverlays({ children }: PropsWithChildren) {
                 {request.doctor}
               </Text>
               <Text style={[styles.bannerSub, { color: colors.textSecondary }]} numberOfLines={1}>
-                {request.facility} {request.specialty} · Wants 24h access
+                {[request.facility, request.specialty].filter(Boolean).join(" · ") || "Doctor"} · {request.scope.includes("Extend") ? "Wants to extend access" : "Wants 24h access"}
               </Text>
             </View>
             <TouchableOpacity

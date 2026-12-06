@@ -32,9 +32,6 @@ import { usePatient } from "../../context/PatientContext";
 import { useTheme } from "../../context/ThemeContext";
 import {
   CreateEncounterPayload,
-  DEFAULT_PATIENT_ID,
-  saveEncounter,
-  uploadAttachment,
 } from "../../services/apiClient";
 import {
   buildNormativeFhirBundle,
@@ -90,7 +87,7 @@ export default function OcrVerifyScreen() {
   const sheetRef = useRef<BottomSheet>(null);
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, refreshRecords } = usePatient();
+  const { patient, saveRecordLocally } = usePatient();
 
   const isPdf = params.isPdf === "true";
   const pdfRasterized = params.pdfRasterized !== "false";
@@ -211,7 +208,7 @@ export default function OcrVerifyScreen() {
     setIsSaving(true);
 
     try {
-      const patientId = DEFAULT_PATIENT_ID;
+      const patientId = patient.id;
       const todayISO = new Date().toISOString().split("T")[0];
       const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(visitDate.trim())
         ? visitDate.trim()
@@ -295,24 +292,24 @@ export default function OcrVerifyScreen() {
         fhir_bundle: fhirBundle,
       };
 
-      const savedEncounter = await saveEncounter(payload);
-
+      // Local-first: saved on this phone only (shared=false). It is uploaded
+      // later only if the user turns on sharing for it (or its doctor).
       const attachmentUri = params.originalFileUri || params.imageUri;
-      if (attachmentUri) {
-        const defaultName = isPdf
-          ? `lab_report_${Date.now()}.pdf`
-          : `prescription_${Date.now()}.jpg`;
-        await uploadAttachment({
-          encounterId: savedEncounter.id,
-          fileUri: attachmentUri,
-          mimeType:
-            params.mimeType || (isPdf ? "application/pdf" : "image/jpeg"),
-          fileName: params.fileName || defaultName,
-          modalityCategory: isPdf ? "LAB_REPORT_PDF" : "PRESCRIPTION_IMAGE",
-        });
-      }
-
-      await refreshRecords();
+      const defaultName = isPdf
+        ? `lab_report_${Date.now()}.pdf`
+        : `prescription_${Date.now()}.jpg`;
+      await saveRecordLocally(payload, {
+        share: false,
+        attachment: attachmentUri
+          ? {
+              fileUri: attachmentUri,
+              mimeType:
+                params.mimeType || (isPdf ? "application/pdf" : "image/jpeg"),
+              fileName: params.fileName || defaultName,
+              modalityCategory: isPdf ? "LAB_REPORT_PDF" : "PRESCRIPTION_IMAGE",
+            }
+          : null,
+      });
 
       router.replace({
         pathname: "/(tabs)/records",
@@ -346,7 +343,8 @@ export default function OcrVerifyScreen() {
     params.mimeType,
     params.fileName,
     isPdf,
-    refreshRecords,
+    patient.id,
+    saveRecordLocally,
   ]);
 
   const renderFooter = useCallback(

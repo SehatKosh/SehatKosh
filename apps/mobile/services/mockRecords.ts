@@ -65,10 +65,10 @@ export function getEncounterById(id: string): ClinicalEncounter | undefined {
 }
 
 /** Group encounters by month label (e.g. "December 2026") */
-export function groupByMonth(
-  records: ClinicalEncounter[]
-): { month: string; encounters: ClinicalEncounter[] }[] {
-  const map = new Map<string, ClinicalEncounter[]>();
+export function groupByMonth<T extends ClinicalEncounter>(
+  records: T[]
+): { month: string; encounters: T[] }[] {
+  const map = new Map<string, T[]>();
   for (const record of records) {
     const [, month, year] = record.date.match(/(\w+ \d+), (\d+)/) ?? [];
     const label = month && year ? `${month.split(" ")[0]} ${year}` : "Other";

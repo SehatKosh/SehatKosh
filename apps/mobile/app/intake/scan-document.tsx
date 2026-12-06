@@ -2,7 +2,7 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import NetInfo from "@react-native-community/netinfo";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import {
   FileText,
   FileSearch,
@@ -36,6 +36,12 @@ import {
 } from "../../services/scribeOcr";
 
 export default function ScanDocumentScreen() {
+  const visit = useLocalSearchParams<{ doctorName?: string; clinic?: string; notes?: string }>();
+  const visitParams = {
+    doctorName: visit.doctorName ?? "",
+    clinic: visit.clinic ?? "",
+    notes: visit.notes ?? "",
+  };
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [flash, setFlash] = useState(false);
@@ -72,7 +78,11 @@ export default function ScanDocumentScreen() {
   ) => {
     await enqueueOfflineDocument(
       uri,
-      { source: fileType === "pdf" ? "PDF_UPLOAD" : "CAMERA_SCAN" },
+      {
+        source: fileType === "pdf" ? "PDF_UPLOAD" : "CAMERA_SCAN",
+        ...(visitParams.doctorName ? { doctor_name: visitParams.doctorName } : {}),
+        ...(visitParams.notes ? { notes: visitParams.notes } : {}),
+      },
       { fileType, mimeType, fileName }
     );
     setProgressStage(null);
@@ -157,6 +167,7 @@ export default function ScanDocumentScreen() {
               requestIds: JSON.stringify([]),
               truncated: "false",
               structuredExtraction: JSON.stringify(emptyStructured),
+              ...visitParams,
             },
           });
           return;
@@ -213,6 +224,7 @@ export default function ScanDocumentScreen() {
           requestIds: JSON.stringify(requestIds),
           truncated: anyTruncated ? "true" : "false",
           structuredExtraction: JSON.stringify(structured),
+          ...visitParams,
         },
       });
     } catch (err: unknown) {

@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { ChatMessage } from "../components/avi/ChatMessageBubble";
+import { getActiveProfileId } from "./session";
 
 /** Local-only multi-conversation store for the Assistant (no backend). */
 export interface ChatSession {
@@ -10,8 +11,42 @@ export interface ChatSession {
   messages: ChatMessage[];
 }
 
-const SESSIONS_KEY = "@sehatkosh/avi_chat_sessions_v1";
-const ACTIVE_KEY = "@sehatkosh/avi_active_session_v1";
+/** Legacy global keys; migrated into the active profile's keys on first access. */
+const LEGACY_SESSIONS_KEY = "@sehatkosh/avi_chat_sessions_v1";
+const LEGACY_ACTIVE_KEY = "@sehatkosh/avi_active_session_v1";
+const sessionsKey = (profileId: string) => `${LEGACY_SESSIONS_KEY}/${profileId}`;
+const activeKey = (profileId: string) => `${LEGACY_ACTIVE_KEY}/${profileId}`;
+
+const migrated = new Set<string>();
+
+/** Move legacy global chat data into this profile's keys (if it has none), then delete the globals. */
+async function profileKeys(): Promise<{ sessions: string; active: string }> {
+  const profileId = getActiveProfileId();
+  const keys = { sessions: sessionsKey(profileId), active: activeKey(profileId) };
+  if (migrated.has(profileId)) return keys;
+  try {
+    const [legacySessions, legacyActive] = await Promise.all([
+      AsyncStorage.getItem(LEGACY_SESSIONS_KEY),
+      AsyncStorage.getItem(LEGACY_ACTIVE_KEY),
+    ]);
+    if (legacySessions !== null) {
+      if ((await AsyncStorage.getItem(keys.sessions)) === null) {
+        await AsyncStorage.setItem(keys.sessions, legacySessions);
+      }
+      await AsyncStorage.removeItem(LEGACY_SESSIONS_KEY);
+    }
+    if (legacyActive !== null) {
+      if ((await AsyncStorage.getItem(keys.active)) === null) {
+        await AsyncStorage.setItem(keys.active, legacyActive);
+      }
+      await AsyncStorage.removeItem(LEGACY_ACTIVE_KEY);
+    }
+    migrated.add(profileId);
+  } catch {
+    // Non-fatal: retry migration on next access.
+  }
+  return keys;
+}
 const MAX_SESSIONS = 50;
 const TITLE_MAX = 42;
 
@@ -33,7 +68,7 @@ export function deriveTitle(messages: ChatMessage[]): string {
 
 export async function loadSessions(): Promise<ChatSession[]> {
   try {
-    const raw = await AsyncStorage.getItem(SESSIONS_KEY);
+    const raw = await AsyncStorage.getItem((await profileKeys()).sessions);
     const parsed = raw ? (JSON.parse(raw) as ChatSession[]) : [];
     return Array.isArray(parsed) ? parsed.sort((a, b) => b.updatedAt - a.updatedAt) : [];
   } catch {
@@ -43,7 +78,7 @@ export async function loadSessions(): Promise<ChatSession[]> {
 
 export async function saveSessions(sessions: ChatSession[]): Promise<void> {
   try {
-    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, MAX_SESSIONS)));
+    await AsyncStorage.setItem((await profileKeys()).sessions, JSON.stringify(sessions.slice(0, MAX_SESSIONS)));
   } catch {
     // Non-fatal: chat still works in memory.
   }
@@ -51,7 +86,7 @@ export async function saveSessions(sessions: ChatSession[]): Promise<void> {
 
 export async function loadActiveSessionId(): Promise<string | null> {
   try {
-    return await AsyncStorage.getItem(ACTIVE_KEY);
+    return await AsyncStorage.getItem((await profileKeys()).active);
   } catch {
     return null;
   }
@@ -59,8 +94,9 @@ export async function loadActiveSessionId(): Promise<string | null> {
 
 export async function saveActiveSessionId(id: string | null): Promise<void> {
   try {
-    if (id) await AsyncStorage.setItem(ACTIVE_KEY, id);
-    else await AsyncStorage.removeItem(ACTIVE_KEY);
+    const { active } = await profileKeys();
+    if (id) await AsyncStorage.setItem(active, id);
+    else await AsyncStorage.removeItem(active);
   } catch {
     // ignore
   }

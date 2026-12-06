@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronRight,
@@ -25,6 +25,7 @@ import { groupByMonth } from "../../services/mockRecords";
 import {
   OfflineScanItem,
   getOfflineQueue,
+  isOfflineSyncInFlight,
   startAutoSyncListener,
   syncAllPendingItems,
 } from "../../services/offlineQueue";
@@ -93,7 +94,11 @@ export default function RecordsScreen() {
     return () => unsubscribe();
   }, [refreshRecords]);
 
+  // In-flight guard: never start a second sync while one is running (here or in auto-sync).
+  const syncingRef = useRef(false);
   const handleManualSyncQueue = async () => {
+    if (syncingRef.current || isOfflineSyncInFlight()) return;
+    syncingRef.current = true;
     setIsSyncingQueue(true);
     try {
       await syncAllPendingItems();
@@ -101,6 +106,7 @@ export default function RecordsScreen() {
       setOfflineQueue(q.filter((item) => item.status !== "SYNCED"));
       await refreshRecords();
     } finally {
+      syncingRef.current = false;
       setIsSyncingQueue(false);
     }
   };
@@ -109,6 +115,15 @@ export default function RecordsScreen() {
     (e) => e.doctor !== "Wearable Telemetry Engine"
   );
   const groupedRecords = groupByMonth(clinicalEncounters);
+
+  const q = search.trim().toLowerCase();
+  const visibleQueue = q
+    ? offlineQueue.filter((item) =>
+        [item.fileName, item.metadata?.doctor_name, item.metadata?.notes].some(
+          (v) => typeof v === "string" && v.toLowerCase().includes(q)
+        )
+      )
+    : offlineQueue;
 
   const filteredGroups = search.trim()
     ? groupedRecords
@@ -356,7 +371,8 @@ export default function RecordsScreen() {
 
             {/* Empty State */}
             {!isRecordsLoading &&
-              filteredGroups.length === 0 && (
+              filteredGroups.length === 0 &&
+              visibleQueue.length === 0 && (
                 <View
                   style={[
                     styles.emptyState,
@@ -393,6 +409,43 @@ export default function RecordsScreen() {
                   )}
                 </View>
               )}
+
+            {/* Offline-queued scans (same items counted in the "waiting to upload" banner) */}
+            {visibleQueue.length > 0 && (
+              <View style={styles.monthSection}>
+                <Text style={[styles.monthTitle, { color: colors.textSecondary }]}>
+                  Waiting to upload
+                </Text>
+                {visibleQueue.map((item) => (
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.encounterCard,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <Text style={[styles.queueTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                      {typeof item.metadata?.doctor_name === "string" && item.metadata.doctor_name
+                        ? item.metadata.doctor_name
+                        : item.fileType === "pdf"
+                        ? "Lab report"
+                        : "Prescription scan"}
+                    </Text>
+                    <Text style={[styles.queueSub, { color: colors.textSecondary }]} numberOfLines={1}>
+                      {item.fileName || "Document"} · {new Date(item.capturedAt).toLocaleDateString()}
+                    </Text>
+                    {item.status === "FAILED" && item.error ? (
+                      <Text style={[styles.queueSub, { color: "#B91C1C" }]} numberOfLines={2}>
+                        Last attempt failed: {item.error}
+                      </Text>
+                    ) : null}
+                    <View style={styles.queueBadgeRow}>
+                      <SyncStateBadge state="queued" />
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
 
             {/* Encounters List Grouped by Month */}
             {filteredGroups.map(({ month, encounters: groupList }) => (
@@ -636,6 +689,9 @@ const styles = StyleSheet.create({
   },
   scanCtaText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   monthSection: { marginBottom: 20, gap: 10 },
+  queueTitle: { fontSize: 15, fontWeight: "700" },
+  queueSub: { fontSize: 12, marginTop: 2 },
+  queueBadgeRow: { flexDirection: "row", marginTop: 8 },
   monthTitle: {
     fontSize: 12,
     fontWeight: "700",

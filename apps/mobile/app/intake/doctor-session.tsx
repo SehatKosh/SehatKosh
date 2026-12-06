@@ -13,6 +13,9 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../context/ThemeContext";
+import { usePatient } from "../../context/PatientContext";
+import { getLocalRecords } from "../../services/localRecords";
+import { getActiveProfileId } from "../../services/session";
 
 export default function DoctorSessionScreen() {
   const insets = useSafeAreaInsets();
@@ -23,14 +26,72 @@ export default function DoctorSessionScreen() {
   const [clinic, setClinic] = useState("");
   const [notes, setNotes] = useState("");
 
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const { saveRecordLocally } = usePatient();
+
   const canProceed = doctorName.trim().length > 0;
 
-  const handleSkip = () => {
-    router.back();
+  const validate = (): string | null => {
+    const name = doctorName.trim();
+    if (!name) {
+      setNameError("Doctor name is required.");
+      return null;
+    }
+    setNameError(null);
+    return name;
+  };
+
+  const handleSkip = async () => {
+    const name = validate();
+    if (!name || saving) return;
+    setSaving(true);
+    try {
+      const owner = getActiveProfileId();
+      const key = name.toLowerCase();
+      // Respect per-doctor sharing: if this doctor's records are shared, queue this one too.
+      const share = (await getLocalRecords(owner)).some(
+        (r) => r.shared && r.doctor.trim().toLowerCase() === key
+      );
+      const today = new Date();
+      const visitDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(
+        today.getDate()
+      ).padStart(2, "0")}`;
+      const note = notes.trim();
+      await saveRecordLocally(
+        {
+          patient_id: owner,
+          physician_name: name,
+          facility_name: clinic.trim() || "Doctor visit",
+          encounter_date: visitDate,
+          source_type: "PATIENT_SELF_LOG",
+          verification_status: "PATIENT_CONFIRMED",
+          encounter_class: "AMBULATORY",
+          status: "FINALIZED",
+          soap_subjective: note || "Doctor visit logged without prescription.",
+          soap_objective: null,
+          soap_assessment: { summary: "Doctor visit (no prescription)" },
+          soap_plan: note || null,
+          soap_notes: { subjective: note, objective: "", assessment: "", plan: "" },
+          fhir_bundle: { resourceType: "Bundle", type: "collection", entry: [] },
+        },
+        { share, attachment: null }
+      );
+      router.replace({ pathname: "/(tabs)/records", params: { saved: "1" } });
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : "Could not save visit.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleProceed = () => {
-    router.push("/intake/scan-document");
+    const name = validate();
+    if (!name) return;
+    router.push({
+      pathname: "/intake/scan-document",
+      params: { doctorName: name, clinic: clinic.trim(), notes: notes.trim() },
+    });
   };
 
   return (
@@ -103,7 +164,10 @@ export default function DoctorSessionScreen() {
         </Text>
         <TextInput
           value={doctorName}
-          onChangeText={setDoctorName}
+          onChangeText={(t) => {
+            setDoctorName(t);
+            if (nameError && t.trim()) setNameError(null);
+          }}
           placeholder="e.g. Dr. Tariq Khan"
           placeholderTextColor={colors.textMuted}
           autoCapitalize="words"
@@ -116,6 +180,12 @@ export default function DoctorSessionScreen() {
             },
           ]}
         />
+
+        {nameError ? (
+          <Text style={styles.errorText} accessibilityRole="alert">
+            {nameError}
+          </Text>
+        ) : null}
 
         {/* ── Specialty / Clinic ──────────────────────────── */}
         <Text
@@ -191,7 +261,6 @@ export default function DoctorSessionScreen() {
       >
         {/* Primary: Proceed to scan */}
         <TouchableOpacity
-          disabled={!canProceed}
           onPress={handleProceed}
           activeOpacity={0.8}
           style={[
@@ -228,6 +297,7 @@ export default function DoctorSessionScreen() {
         {/* Secondary: Skip document */}
         <TouchableOpacity
           onPress={handleSkip}
+          disabled={saving}
           activeOpacity={0.7}
           style={[
             styles.secondaryBtn,
@@ -243,7 +313,7 @@ export default function DoctorSessionScreen() {
               { color: colors.textSecondary },
             ]}
           >
-            Save without prescription
+            {saving ? "Saving…" : "Save without prescription"}
           </Text>
         </TouchableOpacity>
       </View>
@@ -309,6 +379,11 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     marginTop: 24,
     marginBottom: 8,
+  },
+  errorText: {
+    color: "#DC2626",
+    fontSize: 13,
+    marginTop: 6,
   },
   asterisk: {
     color: "#EF4444",

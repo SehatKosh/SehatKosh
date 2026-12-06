@@ -21,6 +21,7 @@ from app.models.facility import Facility
 from app.models.department import Department
 from app.models.staff import Practitioner
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.encounter import ClinicalEncounter
 from app.models.staging import IngestionStagingRecord
 from app.models.user import User
@@ -135,6 +136,7 @@ async def setup_test_db():
             allergies=[],
         )
         session.add_all([pat1, pat2])
+        session.add(Profile(id=PATIENT_1_ID, display_name="Ali Raza", role="patient"))
         await session.commit()
 
     yield

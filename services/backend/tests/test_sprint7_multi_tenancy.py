@@ -180,6 +180,7 @@ async def setup_test_db():
         )
         session.add_all([pat1, pat2])
         session.add(Profile(id=PATIENT_1_ID, display_name="Ali Raza", role="patient"))
+        session.add(Profile(id=DOC_RAZI_USER_ID, display_name="Dr. Razi", role="doctor"))
         await session.commit()
 
     yield
@@ -397,7 +398,8 @@ async def test_cross_facility_encounter_consent_boundary(client: AsyncClient):
 
     # 1. Doctor at Razi attempts to fetch encounter directly WITHOUT consent -> 403 Forbidden
     unauthorized_resp = await client.get(
-        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}"
+        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}",
+        headers={"X-Physician-Id": str(DOC_RAZI_USER_ID)},
     )
     assert unauthorized_resp.status_code == 403
     assert "No active consent session found" in unauthorized_resp.json()["detail"]
@@ -416,7 +418,8 @@ async def test_cross_facility_encounter_consent_boundary(client: AsyncClient):
 
     # 3. Doctor at Razi can now stream/view the historical PIMS encounter -> 200 OK
     authorized_resp = await client.get(
-        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}"
+        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}",
+        headers={"X-Physician-Id": str(DOC_RAZI_USER_ID)},
     )
     assert authorized_resp.status_code == 200
     enc_data = authorized_resp.json()

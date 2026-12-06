@@ -71,6 +71,13 @@ async def setup_sprint3_db():
             yield session
 
     app.dependency_overrides[get_db] = _get_test_db
+    async with TestAsyncSession() as session:
+        session.add_all(
+            [Profile(id=d, display_name=f"Doctor {d}", role="doctor") for d in (DOC_1_UUID, DOC_2_UUID)]
+            + [Profile(id=p, display_name=f"Patient {p}", role="patient")
+               for p in (PATIENT_1_UUID, PATIENT_2_UUID, PATIENT_3_UUID)]
+        )
+        await session.commit()
 
     yield
 
@@ -128,7 +135,8 @@ async def test_bola_physician_access_denied(direct_db: AsyncSession):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get(
-            f"/api/v1/patients/{PATIENT_1_UUID}/dossier?physician_id={DOC_2_UUID}"
+            f"/api/v1/patients/{PATIENT_1_UUID}/dossier?physician_id={DOC_2_UUID}",
+            headers={"X-Physician-Id": str(DOC_2_UUID)},
         )
 
     # 3. Assert 403 Forbidden with exact detail
@@ -188,7 +196,8 @@ async def test_expired_consent_lockout(direct_db: AsyncSession):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get(
-            f"/api/v1/patients/{PATIENT_3_UUID}/dossier?physician_id={DOC_1_UUID}"
+            f"/api/v1/patients/{PATIENT_3_UUID}/dossier?physician_id={DOC_1_UUID}",
+            headers={"X-Physician-Id": str(DOC_1_UUID)},
         )
 
     assert response.status_code == 403

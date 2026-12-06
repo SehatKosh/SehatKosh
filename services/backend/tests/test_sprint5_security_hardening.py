@@ -28,6 +28,7 @@ from app.models.base import Base
 from app.models.consent import ConsentGrant
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.user import User
 from app.services.prompt_guard import validate_chat_prompt
 
@@ -133,6 +134,10 @@ async def setup_test_db():
             fhir_bundle={"resourceType": "Bundle", "entry": []},
         )
         session.add(enc)
+        session.add_all(
+            [Profile(id=d, display_name=f"Doctor {d}", role="doctor") for d in (PHYSICIAN_A_UUID, PHYSICIAN_B_UUID)]
+            + [Profile(id=p, display_name=f"Patient {p}", role="patient") for p in (PATIENT_1_UUID, PATIENT_2_UUID)]
+        )
         await session.commit()
 
     yield

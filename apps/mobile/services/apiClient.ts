@@ -777,6 +777,10 @@ export const upsertDailyTelemetry = async (
   }
 };
 
+/** Device-local calendar date (YYYY-MM-DD); the backend summary window ends on this day. */
+const localYmd = (d: Date = new Date()): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 export const getTelemetrySummary = async (
   patientId: string = getActiveProfileId(),
   days = 7
@@ -785,7 +789,7 @@ export const getTelemetrySummary = async (
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(`${baseUrl}/telemetry/${patientId}/summary?days=${days}`, {
+    const response = await fetch(`${baseUrl}/telemetry/${patientId}/summary?days=${days}&as_of=${localYmd()}`, {
       headers: { ...identityHeaders(), "X-Patient-Id": patientId },
       signal: controller.signal,
     });

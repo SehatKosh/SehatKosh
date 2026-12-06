@@ -1,6 +1,6 @@
 """Canonical profiles: seed idempotency, picker/detail endpoints, identity guard."""
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -176,7 +176,7 @@ async def _seed_telemetry():
             patient_id=AHSAN,
             physician_name="Wearable",
             facility_name="Wearable",
-            encounter_date=date.today(),
+            encounter_date=datetime.now(timezone.utc).date(),
             document_s3_key="",
             encounter_class="TELEMETRY_SYNC",
             vitals_snapshot={"steps": 1000},

@@ -96,7 +96,7 @@ function ConsentCard({
 export default function DoctorApprovalsScreen() {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { consents, approve, reject, revoke } = useConsents();
+  const { consents, approve, reject, revoke, error, isOffline, refresh, isLoading } = useConsents();
 
   const pending = consents.filter((c) => c.status === "pending");
   const active = consents.filter((c) => c.status === "approved");
@@ -130,6 +130,17 @@ export default function DoctorApprovalsScreen() {
       >
         <ScreenHeader title="Doctor Access" />
 
+        {error && (
+          <View style={[styles.errorBox, { borderColor: isOffline ? "#FDE68A" : "#FECACA", backgroundColor: isOffline ? "#FFFBEB" : "#FEF2F2" }]}>
+            <Text style={[styles.errorText, { color: isOffline ? "#B45309" : "#B91C1C" }]}>
+              {isOffline ? "Offline — can't check doctor requests right now." : error}
+            </Text>
+            <Text onPress={refresh} style={styles.retryText}>
+              {isLoading ? "Checking…" : "Retry"}
+            </Text>
+          </View>
+        )}
+
         {consents.length === 0 ? (
           <View style={[styles.empty, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <ShieldCheck size={28} color={colors.textMuted} />
@@ -160,6 +171,9 @@ export default function DoctorApprovalsScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  errorBox: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 },
+  errorText: { flex: 1, fontSize: 12, fontWeight: "600" },
+  retryText: { fontSize: 12, fontWeight: "700", color: "#0284C7" },
   section: {
     fontSize: 11,
     fontWeight: "700",

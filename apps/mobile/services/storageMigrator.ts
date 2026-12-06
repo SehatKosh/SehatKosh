@@ -9,9 +9,20 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { DailyTelemetrySummary } from "./telemetryService";
 import type { OfflineScanItem } from "./offlineQueue";
+import { ACTIVE_PROFILE_KEY, FALLBACK_PROFILE_ID } from "./session";
+import { normalizeRecord, recordsKey } from "./localRecords";
 
 export const STORAGE_SCHEMA_VERSION_KEY = "@sehatkosh/storage_schema_version";
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
+/** Alias requested by the storage-versioning spec. */
+export const STORAGE_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION;
+
+/** Pre-v2 un-keyed record caches (any that exist are folded into the profile-keyed store). */
+const LEGACY_RECORD_KEYS = [
+  "@sehatkosh/records",
+  "@sehatkosh/local_records",
+  "@sehatkosh/encounters_cache",
+];
 
 const TELEMETRY_30D_ROLLUP_KEY = "@sehatkosh/telemetry_30d_rollup";
 const OFFLINE_OCR_QUEUE_KEY = "@sehatkosh/offline_ocr_queue";
@@ -119,11 +130,75 @@ async function migrateV0ToV1(): Promise<void> {
 }
 
 /**
+ * Migration Step: v1 -> v2
+ * Local-first records keyed by profileId. Existing un-keyed record data is moved
+ * under the active profile (or the legacy default profile id) with
+ * syncState/shared defaults; nothing is deleted until it has been copied.
+ */
+async function migrateV1ToV2(): Promise<void> {
+  let ownerId = FALLBACK_PROFILE_ID;
+  try {
+    const rawProfile = await AsyncStorage.getItem(ACTIVE_PROFILE_KEY);
+    const parsed = rawProfile ? JSON.parse(rawProfile) : null;
+    if (parsed && typeof parsed.id === "string" && parsed.id) ownerId = parsed.id;
+  } catch {
+    // keep default owner
+  }
+
+  const targetKey = recordsKey(ownerId);
+  let existing: any[] = [];
+  try {
+    const raw = await AsyncStorage.getItem(targetKey);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) existing = parsed;
+  } catch {
+    existing = [];
+  }
+  const seen = new Set(existing.map((r) => r?.id));
+
+  for (const key of LEGACY_RECORD_KEYS) {
+    try {
+      const raw = await AsyncStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) continue;
+      for (const item of parsed) {
+        const rec = normalizeRecord(
+          // Legacy items that came from the server are already off-phone.
+          item?.syncState ? item : { ...item, syncState: item?.serverId ? "synced" : "local", shared: Boolean(item?.serverId) },
+          ownerId
+        );
+        if (rec && !seen.has(rec.id)) {
+          existing.push(rec);
+          seen.add(rec.id);
+        }
+      }
+      await AsyncStorage.setItem(targetKey, JSON.stringify(existing));
+      await AsyncStorage.removeItem(key);
+    } catch (err) {
+      console.warn(`[storageMigrator] Legacy records migration warning (${key}):`, err);
+    }
+  }
+
+  if (existing.length === 0 && (await AsyncStorage.getItem(targetKey)) === null) {
+    await AsyncStorage.setItem(targetKey, "[]");
+  }
+}
+
+/**
  * Sequential idempotent storage migration runner.
  * Safely migrates AsyncStorage structures up to CURRENT_SCHEMA_VERSION.
  * Safe to execute on every application boot.
  */
-export async function migrateLocalStorage(): Promise<MigrationResult> {
+let inflightMigration: Promise<MigrationResult> | null = null;
+
+/** Memoized: safe to call from multiple providers on boot; runs at most once per launch. */
+export function migrateLocalStorage(): Promise<MigrationResult> {
+  if (!inflightMigration) inflightMigration = runMigrations();
+  return inflightMigration;
+}
+
+async function runMigrations(): Promise<MigrationResult> {
   const previousVersion = await getStorageSchemaVersion();
 
   if (previousVersion >= CURRENT_SCHEMA_VERSION) {
@@ -138,6 +213,9 @@ export async function migrateLocalStorage(): Promise<MigrationResult> {
     // Sequential migrations
     if (previousVersion < 1) {
       await migrateV0ToV1();
+    }
+    if (previousVersion < 2) {
+      await migrateV1ToV2();
     }
 
     // Mark current schema version in AsyncStorage

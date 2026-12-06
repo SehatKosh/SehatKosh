@@ -3,14 +3,41 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { AppState, AppStateStatus } from "react-native";
 import {
-  DEFAULT_PATIENT_ID,
+  CreateEncounterPayload,
   getPatientEncounters,
+  getProfileDetail,
+  isOfflineError,
+  mapEncounterToClinicalEncounter,
+  EncounterResponse,
 } from "../services/apiClient";
-import type { ClinicalEncounter } from "../services/mockRecords";
+import { registerLiveEncounters } from "../services/mockRecords";
+import {
+  ActiveProfile,
+  clearActiveProfile,
+  FALLBACK_PROFILE_ID,
+  loadActiveProfile,
+  setActiveProfile,
+} from "../services/session";
+import {
+  addLocalRecord,
+  getLocalRecords,
+  LocalRecord,
+  mergeServerRecords,
+  onLocalRecordsChanged,
+  PendingAttachment,
+  setDoctorShared as storeSetDoctorShared,
+  setRecordShared as storeSetRecordShared,
+} from "../services/localRecords";
+import {
+  processRecordSyncQueue,
+  startRecordSyncListener,
+} from "../services/recordSyncQueue";
+import { migrateLocalStorage } from "../services/storageMigrator";
 import {
   buildTelemetryShareSummary,
   computeSevenDayBaseline,
@@ -63,12 +90,29 @@ export interface PatientTelemetry {
   dataSource?: "health_connect" | "healthkit" | "simulated" | "fallback";
 }
 
+export type BackendStatus = "unknown" | "online" | "offline" | "error";
+
 export interface PatientContextType {
+  /** Selected login profile (null → show profile picker). */
+  profile: ActiveProfile | null;
+  isProfileHydrated: boolean;
+  selectProfile: (p: ActiveProfile) => Promise<void>;
+  /** Clears the active profile only; local records are kept on the phone. */
+  logout: () => Promise<void>;
+  backendStatus: BackendStatus;
+  lastServerSyncAt: string | null;
+  saveRecordLocally: (
+    payload: CreateEncounterPayload,
+    options?: { attachment?: PendingAttachment | null; share?: boolean }
+  ) => Promise<LocalRecord>;
+  setRecordShared: (id: string, shared: boolean) => Promise<void>;
+  setDoctorShared: (doctor: string, shared: boolean) => Promise<void>;
+  syncSharedRecordsNow: () => Promise<void>;
   patient: PatientRecord;
   telemetry: PatientTelemetry;
   sevenDayBaseline: SevenDayBaseline;
   dailyRollup: DailyTelemetrySummary[];
-  encounters: ClinicalEncounter[];
+  encounters: LocalRecord[];
   isRecordsLoading: boolean;
   recordsError: string | null;
   isHealthConnected: boolean;
@@ -91,7 +135,7 @@ export interface PatientContextType {
 }
 
 export const UNIFIED_PATIENT: PatientRecord = {
-  id: DEFAULT_PATIENT_ID,
+  id: FALLBACK_PROFILE_ID,
   fullName: "Muhammad Ahsan",
   greetingName: "Ahsan",
   initials: "MA",
@@ -135,7 +179,41 @@ export const DEFAULT_7D_BASELINE: SevenDayBaseline = {
   daysRecorded: 0,
 };
 
+function initialsOf(name: string): string {
+  const parts = name.replace(/^dr\.?\s+/i, "").trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || "") + (parts[1]?.[0] || "")).toUpperCase() || "SK";
+}
+
+function patientFromProfile(p: ActiveProfile | null): PatientRecord {
+  if (!p) return UNIFIED_PATIENT;
+  if (p.id === UNIFIED_PATIENT.id) return UNIFIED_PATIENT;
+  return {
+    ...UNIFIED_PATIENT,
+    id: p.id,
+    fullName: p.display_name,
+    greetingName: p.display_name.replace(/^dr\.?\s+/i, "").split(/\s+/)[0] || p.display_name,
+    initials: initialsOf(p.display_name),
+    uhid: "—",
+    bloodGroup: "—",
+    allergies: [],
+    chronicConditions: [],
+    activeMedications: [],
+  };
+}
+
 const PatientContext = createContext<PatientContextType>({
+  profile: null,
+  isProfileHydrated: false,
+  selectProfile: async () => {},
+  logout: async () => {},
+  backendStatus: "unknown",
+  lastServerSyncAt: null,
+  saveRecordLocally: async () => {
+    throw new Error("PatientProvider missing");
+  },
+  setRecordShared: async () => {},
+  setDoctorShared: async () => {},
+  syncSharedRecordsNow: async () => {},
   patient: UNIFIED_PATIENT,
   telemetry: UNIFIED_TELEMETRY,
   sevenDayBaseline: DEFAULT_7D_BASELINE,
@@ -156,35 +234,198 @@ const PatientContext = createContext<PatientContextType>({
 });
 
 export function PatientProvider({ children }: { children: React.ReactNode }) {
-  const [patient] = useState<PatientRecord>(UNIFIED_PATIENT);
+  const [profile, setProfile] = useState<ActiveProfile | null>(null);
+  const [isProfileHydrated, setIsProfileHydrated] = useState(false);
+  const [patient, setPatient] = useState<PatientRecord>(UNIFIED_PATIENT);
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>("unknown");
+  const [lastServerSyncAt, setLastServerSyncAt] = useState<string | null>(null);
+  const profileRef = useRef<ActiveProfile | null>(null);
+  profileRef.current = profile;
   const [telemetry, setTelemetry] =
     useState<PatientTelemetry>(UNIFIED_TELEMETRY);
   const [sevenDayBaseline, setSevenDayBaseline] =
     useState<SevenDayBaseline>(DEFAULT_7D_BASELINE);
   const [dailyRollup, setDailyRollup] = useState<DailyTelemetrySummary[]>([]);
-  const [encounters, setEncounters] = useState<ClinicalEncounter[]>([]);
+  const [encounters, setEncounters] = useState<LocalRecord[]>([]);
   const [isRecordsLoading, setIsRecordsLoading] = useState<boolean>(false);
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [isHealthConnected, setIsHealthConnected] = useState<boolean>(false);
   const [hasEverConnected, setHasEverConnected] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
+  const activeId = profile?.id ?? null;
+
+  const showLocal = useCallback(async (profileId: string) => {
+    const local = await getLocalRecords(profileId);
+    if (profileRef.current?.id !== profileId) return; // switched meanwhile
+    setEncounters(local);
+    registerLiveEncounters(local);
+  }, []);
+
+  /** Local-first: render on-device records immediately, then merge server copies when reachable. */
   const refreshRecords = useCallback(async () => {
+    const p = profileRef.current;
+    if (!p) {
+      setEncounters([]);
+      return;
+    }
     setIsRecordsLoading(true);
     setRecordsError(null);
     try {
-      const liveList = await getPatientEncounters(DEFAULT_PATIENT_ID);
-      setEncounters(liveList);
+      await showLocal(p.id);
+      if (p.role !== "patient") {
+        setBackendStatus("unknown");
+        return; // only patient profiles own encounter lists
+      }
+      const liveList = await getPatientEncounters(p.id);
+      await mergeServerRecords(p.id, liveList);
+      setBackendStatus("online");
+      setLastServerSyncAt(new Date().toISOString());
+      processRecordSyncQueue(p.id).catch(() => {});
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Unable to load clinical records from PostgreSQL.";
-      setRecordsError(msg);
+      setBackendStatus(isOfflineError(err) ? "offline" : "error");
+      setRecordsError(
+        err instanceof Error ? err.message : "Unable to reach the SehatKosh server."
+      );
     } finally {
+      if (profileRef.current?.id === p.id) await showLocal(p.id);
       setIsRecordsLoading(false);
     }
+  }, [showLocal]);
+
+  const selectProfile = useCallback(async (p: ActiveProfile) => {
+    await setActiveProfile(p);
+    profileRef.current = p;
+    setEncounters([]);
+    setRecordsError(null);
+    setBackendStatus("unknown");
+    setLastServerSyncAt(null);
+    setPatient(patientFromProfile(p));
+    setProfile(p);
   }, []);
+
+  const logout = useCallback(async () => {
+    await clearActiveProfile(); // local records intentionally kept
+    profileRef.current = null;
+    setProfile(null);
+    setEncounters([]);
+    setPatient(UNIFIED_PATIENT);
+    setRecordsError(null);
+  }, []);
+
+  const saveRecordLocally = useCallback(
+    async (
+      payload: CreateEncounterPayload,
+      options?: { attachment?: PendingAttachment | null; share?: boolean }
+    ): Promise<LocalRecord> => {
+      const owner = profileRef.current?.id || FALLBACK_PROFILE_ID;
+      const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const preview = mapEncounterToClinicalEncounter({
+        ...payload,
+        id: localId,
+        patient_id: owner,
+        created_at: new Date().toISOString(),
+      } as unknown as EncounterResponse);
+      const share = options?.share === true;
+      const record: LocalRecord = {
+        ...preview,
+        tags: preview.tags.filter((t) => t.label !== "PostgreSQL Sync"),
+        attachedDocument: Boolean(options?.attachment),
+        profileId: owner,
+        syncState: share ? "queued" : "local",
+        shared: share,
+        serverId: null,
+        payload: { ...payload, patient_id: owner },
+        attachment: options?.attachment ?? null,
+        lastError: null,
+        updatedAt: new Date().toISOString(),
+      };
+      await addLocalRecord(record);
+      if (share) processRecordSyncQueue(owner).catch(() => {});
+      return record;
+    },
+    []
+  );
+
+  const syncSharedRecordsNow = useCallback(async () => {
+    const id = profileRef.current?.id;
+    if (!id) return;
+    const r = await processRecordSyncQueue(id);
+    if (r.offline) setBackendStatus("offline");
+    else if (r.synced > 0) setBackendStatus("online");
+  }, []);
+
+  const setRecordShared = useCallback(
+    async (id: string, shared: boolean) => {
+      const owner = profileRef.current?.id;
+      if (!owner) return;
+      await storeSetRecordShared(owner, id, shared);
+      if (shared) syncSharedRecordsNow().catch(() => {});
+    },
+    [syncSharedRecordsNow]
+  );
+
+  const setDoctorShared = useCallback(
+    async (doctor: string, shared: boolean) => {
+      const owner = profileRef.current?.id;
+      if (!owner) return;
+      await storeSetDoctorShared(owner, doctor, shared);
+      if (shared) syncSharedRecordsNow().catch(() => {});
+    },
+    [syncSharedRecordsNow]
+  );
+
+  // Hydrate saved profile after storage migrations.
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      await migrateLocalStorage().catch(() => undefined);
+      const saved = await loadActiveProfile();
+      if (!mounted) return;
+      profileRef.current = saved;
+      setProfile(saved);
+      setPatient(patientFromProfile(saved));
+      setIsProfileHydrated(true);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Per-profile: load records, enrich patient details, start shared-record sync.
+  useEffect(() => {
+    if (!activeId) return;
+    refreshRecords();
+    let cancelled = false;
+    getProfileDetail(activeId)
+      .then((d) => {
+        if (cancelled || profileRef.current?.id !== activeId) return;
+        setPatient((prev) => ({
+          ...prev,
+          age: d.age ?? prev.age,
+          gender: (d.gender as PatientRecord["gender"]) || prev.gender,
+          bloodGroup: d.blood_group || prev.bloodGroup,
+          allergies: d.allergies?.length ? d.allergies : prev.allergies,
+          uhid: d.mrn || prev.uhid,
+        }));
+      })
+      .catch(() => {});
+    const unsubChanges = onLocalRecordsChanged((pid) => {
+      if (pid === profileRef.current?.id) showLocal(pid);
+    });
+    const stopSync = startRecordSyncListener(
+      () => profileRef.current?.id ?? null,
+      (r) => {
+        if (r.offline) setBackendStatus("offline");
+        else if (r.synced > 0) setBackendStatus("online");
+      }
+    );
+    return () => {
+      cancelled = true;
+      unsubChanges();
+      stopSync();
+    };
+  }, [activeId, refreshRecords, showLocal]);
 
   const syncTelemetryNow = useCallback(async () => {
     setIsSyncing(true);
@@ -292,13 +533,12 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         setIsHealthConnected(connected);
         setHasEverConnected(ever);
         syncTelemetryNow();
-        refreshRecords();
       }
     })();
     return () => {
       mounted = false;
     };
-  }, [syncTelemetryNow, refreshRecords]);
+  }, [syncTelemetryNow]);
 
   // Foreground Auto-Sync (When returning from Samsung Health or Health Connect)
   useEffect(() => {
@@ -319,6 +559,16 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
   return (
     <PatientContext.Provider
       value={{
+        profile,
+        isProfileHydrated,
+        selectProfile,
+        logout,
+        backendStatus,
+        lastServerSyncAt,
+        saveRecordLocally,
+        setRecordShared,
+        setDoctorShared,
+        syncSharedRecordsNow,
         patient,
         telemetry,
         sevenDayBaseline,

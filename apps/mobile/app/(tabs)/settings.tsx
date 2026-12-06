@@ -156,7 +156,7 @@ function ThemeSelector() {
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, isHealthConnected, connectHealth, disconnectHealth } = usePatient();
+  const { patient, isHealthConnected, connectHealth, disconnectHealth, logout } = usePatient();
   const { consents, pending } = useConsents();
 
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
@@ -341,7 +341,14 @@ export default function SettingsScreen() {
           onPress={() =>
             Alert.alert("Log out?", "Your health data stays saved on this phone.", [
               { text: "Cancel", style: "cancel" },
-              { text: "Log Out", style: "destructive" },
+              {
+                text: "Log Out",
+                style: "destructive",
+                onPress: async () => {
+                  await logout(); // keeps local records on this phone
+                  router.replace("/(auth)/login");
+                },
+              },
             ])
           }
           activeOpacity={0.7}

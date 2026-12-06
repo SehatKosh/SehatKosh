@@ -10,13 +10,9 @@ export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
 ).replace(/\/+$/, "");
 
-export type BackendRole =
-  | "patient"
-  | "doctor"
-  | "registrar"
-  | "hospital_admin"
-  | "super_admin"
-  | "researcher";
+import type { UserRole } from "@sehatkosh/types";
+
+export type BackendRole = UserRole;
 
 export interface SessionProfile {
   id: string;

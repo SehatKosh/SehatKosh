@@ -82,7 +82,11 @@ export default function OcrVerifyScreen() {
     requestIds?: string;
     truncated?: string;
     structuredExtraction?: string;
+    doctorName?: string;
+    clinic?: string;
+    notes?: string;
   }>();
+  const visitNotes = (params.notes || "").trim();
 
   const sheetRef = useRef<BottomSheet>(null);
   const insets = useSafeAreaInsets();
@@ -127,10 +131,10 @@ export default function OcrVerifyScreen() {
     params.rawOcrText || initialExtraction.clinical_notes || ""
   );
   const [doctorName, setDoctorName] = useState<string>(
-    initialExtraction.doctor_name || ""
+    params.doctorName || initialExtraction.doctor_name || ""
   );
   const [facilityName, setFacilityName] = useState<string>(
-    initialExtraction.facility_or_clinic || ""
+    params.clinic || initialExtraction.facility_or_clinic || ""
   );
   const [visitDate, setVisitDate] = useState<string>(
     initialExtraction.visit_date || new Date().toISOString().split("T")[0]
@@ -146,14 +150,14 @@ export default function OcrVerifyScreen() {
 
   useEffect(() => {
     setRawOcrText(params.rawOcrText || initialExtraction.clinical_notes || "");
-    setDoctorName(initialExtraction.doctor_name || "");
-    setFacilityName(initialExtraction.facility_or_clinic || "");
+    setDoctorName(params.doctorName || initialExtraction.doctor_name || "");
+    setFacilityName(params.clinic || initialExtraction.facility_or_clinic || "");
     setVisitDate(
       initialExtraction.visit_date || new Date().toISOString().split("T")[0]
     );
     setMedications(initialExtraction.medications);
     setLabObservations(initialExtraction.lab_observations);
-  }, [initialExtraction, params.rawOcrText]);
+  }, [initialExtraction, params.rawOcrText, params.doctorName, params.clinic]);
 
   const snapPoints = useMemo(() => ["62%", "94%"], []);
 
@@ -265,7 +269,9 @@ export default function OcrVerifyScreen() {
         vitals_snapshot:
           updatedExtraction.vitals as unknown as Record<string, unknown>,
         soap_subjective:
-          updatedExtraction.chief_complaint_or_diagnosis.join(", ") ||
+          [visitNotes, updatedExtraction.chief_complaint_or_diagnosis.join(", ")]
+            .filter(Boolean)
+            .join(" — ") ||
           `Patient-confirmed ${updatedExtraction.document_type
             .toLowerCase()
             .replace("_", " ")} upload.`,
@@ -283,7 +289,9 @@ export default function OcrVerifyScreen() {
           "Follow clinical instructions from verified document.",
         soap_notes: {
           subjective:
-            updatedExtraction.chief_complaint_or_diagnosis.join(", ") ||
+            [visitNotes, updatedExtraction.chief_complaint_or_diagnosis.join(", ")]
+              .filter(Boolean)
+              .join(" — ") ||
             "Patient-confirmed OCR scan.",
           objective: rawOcrText.trim() || labsSummary,
           assessment: updatedExtraction.document_type,
@@ -342,6 +350,7 @@ export default function OcrVerifyScreen() {
     params.imageUri,
     params.mimeType,
     params.fileName,
+    visitNotes,
     isPdf,
     patient.id,
     saveRecordLocally,

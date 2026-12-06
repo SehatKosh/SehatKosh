@@ -1,5 +1,6 @@
 "use client";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 import React, { useState, useEffect, useMemo } from "react";
 import { Loader2, SendHorizonal, CheckCircle2, Smartphone, Search, User, ShieldCheck } from "lucide-react";
 import {
@@ -112,7 +113,7 @@ export function RequestAccessModal({
             <div className="h-8 w-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
               <ShieldCheck className="h-4 w-4" />
             </div>
-            <DialogTitle className="text-base font-bold">Request Patient Access</DialogTitle>
+            <DialogTitle className="text-base font-bold">Request Patient Access <DemoDataBadge className="ml-2 align-middle" /></DialogTitle>
           </div>
           <DialogDescription className="text-xs text-muted-foreground">
             Sends an instant consent authorization prompt to the patient&apos;s mobile app.

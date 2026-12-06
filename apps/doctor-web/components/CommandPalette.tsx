@@ -1,5 +1,6 @@
 "use client";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Search, ArrowRight, User } from "lucide-react";
@@ -74,7 +75,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg p-0 overflow-hidden">
         <DialogHeader className="sr-only">
-          <DialogTitle>Patient Lookup</DialogTitle>
+          <DialogTitle>Patient Lookup <DemoDataBadge className="ml-2 align-middle" /></DialogTitle>
         </DialogHeader>
 
         {/* Search Input */}

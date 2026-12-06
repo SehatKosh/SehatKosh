@@ -9,6 +9,7 @@ import { MOCK_CLEARINGHOUSE_REQUESTS, type ResearchClearinghouseRequest } from "
 import { formatDateTime } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 const STATUS_STYLES: Record<ResearchClearinghouseRequest["status"], string> = {
   pending: "bg-amber-100 text-amber-700 border-amber-200",
   forwarded: "bg-blue-100 text-blue-700 border-blue-200",
@@ -67,7 +68,7 @@ export default function ResearchClearinghousePage() {
           <div className="h-8 w-8 rounded-lg bg-amber-100 flex items-center justify-center">
             <FileArchive className="h-4 w-4 text-amber-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Research & Case Study Clearinghouse</h1>
+          <h1 className="text-xl font-bold text-foreground">Research & Case Study Clearinghouse<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">
           Review anonymous case study requests submitted by hospital doctors. Approve to relay to Super Admin for anonymization.

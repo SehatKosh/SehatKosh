@@ -27,6 +27,7 @@ from app.models.base import Base
 from app.models.consent import ConsentGrant
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 
 
 # In SQLite, declare UUID as TEXT so numeric-only UUIDs are not coerced to float
@@ -262,15 +263,25 @@ async def test_break_glass_justification_validation():
     Emergency break-glass requests require minimum 20 characters of clinical justification.
     Requests with insufficient justification must fail with 422 Unprocessable Entity.
     """
+    registrar_id, doctor_id = uuid.uuid4(), uuid.uuid4()
+    async with TestAsyncSession() as session:
+        session.add_all([
+            Profile(id=registrar_id, display_name="Registrar", role="registrar"),
+            Profile(id=doctor_id, display_name="Dr. Tariq Khan", role="doctor"),
+        ])
+        await session.commit()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         payload = {
             "patient_id": str(PATIENT_1_UUID),
+            "physician_id": str(doctor_id),
             "treating_physician_name": "Dr. Tariq Khan",
             "witness_staff_id": "NURSE-042",
             "justification": "too short",  # Only 9 characters (< 20)
         }
-        response = await client.post("/api/v1/consent/break-glass", json=payload)
+        response = await client.post(
+            "/api/v1/consent/break-glass", json=payload, headers={"X-Admin-Id": str(registrar_id)}
+        )
 
     assert response.status_code == 422
 

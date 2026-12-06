@@ -25,6 +25,7 @@ from app.models.department import Department
 from app.models.encounter import ClinicalEncounter
 from app.models.facility import Facility
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.queue import TriageQueueEntry
 from app.models.staff import Practitioner
 from app.models.user import User
@@ -178,6 +179,7 @@ async def setup_test_db():
             gender="Female",
         )
         session.add_all([pat1, pat2])
+        session.add(Profile(id=PATIENT_1_ID, display_name="Ali Raza", role="patient"))
         await session.commit()
 
     yield
@@ -403,6 +405,7 @@ async def test_cross_facility_encounter_consent_boundary(client: AsyncClient):
     # 2. Patient grants 24h consent to Dr. Razi at Razi Hospital
     grant_resp = await client.post(
         "/api/v1/consent/grant",
+        headers={"X-Patient-Id": str(PATIENT_1_ID)},
         json={
             "patient_id": str(PATIENT_1_ID),
             "physician_id": str(DOC_RAZI_USER_ID),

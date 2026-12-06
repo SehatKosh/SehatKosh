@@ -21,6 +21,7 @@ from app.models.department import Department
 from app.models.encounter import ClinicalEncounter
 from app.models.facility import Facility
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.staff import Practitioner
 from app.models.staging import IngestionStagingRecord
 from app.models.user import User
@@ -122,6 +123,7 @@ async def setup_test_db():
             allergies=["Penicillin"],
         )
         session.add(pat1)
+        session.add(Profile(id=PATIENT_1_ID, display_name="Ali Raza", role="patient"))
 
         # Pre-seed Encounter with FHIR bundle containing MedicationRequest
         enc1 = ClinicalEncounter(
@@ -211,6 +213,7 @@ async def test_fhir_encounter_and_medication_search_with_consent(client: AsyncCl
     # Grant active consent for 24h
     grant_res = await client.post(
         "/api/v1/consent/grant",
+        headers={"X-Patient-Id": str(PATIENT_1_ID)},
         json={
             "patient_id": str(PATIENT_1_ID),
             "physician_id": str(DOC_PIMS_USER_ID),

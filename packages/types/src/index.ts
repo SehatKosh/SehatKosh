@@ -239,3 +239,38 @@ export interface Encounter {
 
 /** Local-first record sync lifecycle (mobile). */
 export type SyncState = "local" | "queued" | "synced" | "failed";
+
+/**
+ * Telemetry plausibility limits. Must match backend VitalsSnapshot
+ * (services/backend/app/api/v1/telemetry.py). Inclusive [min, max].
+ */
+export const TELEMETRY_LIMITS = {
+  heartRate: { min: 20, max: 250 },
+  spo2: { min: 50, max: 100 },
+  systolicBp: { min: 50, max: 260 },
+  diastolicBp: { min: 30, max: 160 },
+  glucoseMgDl: { min: 20, max: 600 },
+  steps: { min: 0, max: 100000 },
+  sleepMinutes: { min: 0, max: 24 * 60 },
+} as const;
+
+export type TelemetryMetricKey = keyof typeof TELEMETRY_LIMITS;
+
+export function isTelemetryValueInRange(metric: TelemetryMetricKey, value: unknown): value is number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return false;
+  const { min, max } = TELEMETRY_LIMITS[metric];
+  return value >= min && value <= max;
+}
+
+/** Health integration state shown in the telemetry UI. */
+export type TelemetryConnectionState =
+  | "unavailable"
+  | "needs_permission"
+  | "denied"
+  | "partial_grant"
+  | "connected_no_data"
+  | "connected_with_data"
+  | "error";
+
+/** Provenance of a displayed value: fresh read, stored copy, or demo data. */
+export type TelemetryProvenance = "live" | "cached" | "simulated";

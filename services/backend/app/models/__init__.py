@@ -11,6 +11,7 @@ from app.models.audit import AuditLog
 from app.models.quorum import QuorumRequest, QuorumVote
 from app.models.staging import IngestionStagingRecord
 from app.models.attachment import ClinicalAttachment
+from app.models.profile import Profile
 from app.models.prescription import (
     HealthResponse,
     Medication,
@@ -35,6 +36,7 @@ __all__ = [
     "QuorumVote",
     "IngestionStagingRecord",
     "ClinicalAttachment",
+    "Profile",
     "HealthResponse",
     "Medication",
     "PrescriptionExtraction",

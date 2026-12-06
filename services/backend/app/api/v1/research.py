@@ -2,15 +2,16 @@ import csv
 import io
 import json
 from typing import AsyncGenerator, Optional
-from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.identity import require_profile
+from app.models.profile import Profile
 from app.core.security import log_audit_event
 from app.models.patient import PatientProfile
 from app.schemas.research import CohortFilterRequest
@@ -72,8 +73,7 @@ async def csv_streamer(records: list) -> AsyncGenerator[str, None]:
 async def export_research_data(
     payload: Optional[CohortFilterRequest] = None,
     db: AsyncSession = Depends(get_db),
-    x_researcher_id: Optional[UUID] = Header(None, alias="X-Researcher-Id"),
-    x_actor_id: Optional[str] = Header(None, alias="X-Actor-Id"),
+    actor: Profile = Depends(require_profile("researcher", "super_admin")),
 ):
     """
     Exports a de-identified cohort with:
@@ -114,10 +114,9 @@ async def export_research_data(
         deidentified_records.append(rec)
 
     # Emit audit log
-    actor = str(x_researcher_id or x_actor_id or "researcher-system")
     await log_audit_event(
         db=db,
-        actor_id=actor,
+        actor_id=str(actor.id),
         action_type="RESEARCH_DATA_EXPORT",
         severity="INFO",
     )

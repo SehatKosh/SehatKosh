@@ -99,7 +99,7 @@ export async function checkBackendHealth(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_000);
   try {
-    const res = await fetch(`${rootUrl}/health`, { signal: controller.signal });
+    const res = await fetch(`${rootUrl}/api/v1/health`, { signal: controller.signal });
     clearTimeout(timer);
     const latencyMs = Date.now() - started;
     if (res.ok) {

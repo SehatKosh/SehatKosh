@@ -16,6 +16,7 @@ from app.models.base import Base
 from app.models.consent import ConsentGrant
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.user import User
 
 # In-memory async SQLite engine for isolated, non-containerized testing
@@ -286,6 +287,7 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
         allergies=[],
     )
     db_session.add(patient)
+    db_session.add(Profile(id=patient_id, display_name="Sara Khan", role="patient"))
     await db_session.commit()
 
     # 1. Access without consent -> 403 Forbidden
@@ -301,7 +303,9 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
         "physician_id": str(physician_id),
         "validity_hours": 24,
     }
-    grant_res = await api_client.post("/api/v1/consent/grant", json=grant_payload)
+    grant_res = await api_client.post(
+        "/api/v1/consent/grant", json=grant_payload, headers={"X-Patient-Id": str(patient_id)}
+    )
     assert grant_res.status_code == 201
 
     # 3. Access dossier with active consent -> 200 OK
@@ -325,25 +329,34 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
 @pytest.mark.asyncio
 async def test_api_break_glass_flow(api_client: AsyncClient, db_session: AsyncSession):
     patient_id = uuid.uuid4()
+    registrar_id, doctor_id = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all([
+        Profile(id=registrar_id, display_name="Registrar", role="registrar"),
+        Profile(id=doctor_id, display_name="Dr. Usman Farooq", role="doctor"),
+    ])
+    await db_session.commit()
+    reg_headers = {"X-Admin-Id": str(registrar_id)}
 
     # Reject short justification (< 20 chars)
     short_payload = {
         "patient_id": str(patient_id),
+        "physician_id": str(doctor_id),
         "treating_physician_name": "Dr. Usman Farooq",
         "witness_staff_id": "STAFF-902",
         "justification": "Too short",
     }
-    res_invalid = await api_client.post("/api/v1/consent/break-glass", json=short_payload)
+    res_invalid = await api_client.post("/api/v1/consent/break-glass", json=short_payload, headers=reg_headers)
     assert res_invalid.status_code == 422
 
     # Accept valid justification (>= 20 chars)
     valid_payload = {
         "patient_id": str(patient_id),
+        "physician_id": str(doctor_id),
         "treating_physician_name": "Dr. Usman Farooq",
         "witness_staff_id": "STAFF-902",
         "justification": "Patient unconscious in ER following severe road traffic accident.",
     }
-    res_valid = await api_client.post("/api/v1/consent/break-glass", json=valid_payload)
+    res_valid = await api_client.post("/api/v1/consent/break-glass", json=valid_payload, headers=reg_headers)
     assert res_valid.status_code == 201
     data = res_valid.json()
     assert data["is_break_glass"] is True

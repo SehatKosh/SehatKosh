@@ -21,7 +21,7 @@ class ConsentCheckResponse(BaseModel):
 
 class BreakGlassRequest(BaseModel):
     patient_id: UUID = Field(..., description="Target patient UUID")
-    physician_id: Optional[UUID] = Field(default=None, description="Optional physician UUID (generated if omitted)")
+    physician_id: UUID = Field(..., description="Authorizing doctor profile UUID (required)")
     treating_physician_name: str = Field(..., min_length=2, description="Treating physician full name")
     witness_staff_id: str = Field(..., min_length=2, description="Hospital witness ID")
     justification: str = Field(

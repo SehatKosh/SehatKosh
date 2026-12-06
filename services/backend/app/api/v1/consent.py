@@ -1,4 +1,3 @@
-import uuid
 from datetime import timedelta
 from typing import List, Optional
 from uuid import UUID
@@ -41,10 +40,14 @@ async def create_consent_grant(
     payload: ConsentGrantCreate,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    caller: Profile = Depends(require_profile("patient")),
 ) -> ConsentGrantRead:
     """
     Grants a physician temporary access (default 24h) to patient clinical records.
+    Only the patient themself may grant (caller id must equal patient_id).
     """
+    if caller.id != payload.patient_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Patients may only grant consent for themselves")
     # Verify or ensure patient exists
     p_stmt = select(PatientProfile).where(PatientProfile.id == payload.patient_id)
     p_res = await db.execute(p_stmt)
@@ -99,12 +102,19 @@ async def break_glass_override(
     payload: BreakGlassRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    caller: Profile = Depends(require_profile("registrar")),
 ) -> ConsentGrantRead:
     """
     Creates an emergency 2-hour access grant bypassing normal patient consent.
+    Registrar-only; physician_id must be an existing doctor distinct from the caller.
     Requires minimum 20 character clinical justification.
-    Generates a CRITICAL severity AuditLog entry.
+    Generates CRITICAL AuditLog entries for the registrar and authorizing doctor.
     """
+    if payload.physician_id == caller.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Authorizing doctor must differ from caller")
+    doctor = await db.get(Profile, payload.physician_id)
+    if doctor is None or doctor.role != "doctor":
+        raise HTTPException(422, detail="physician_id must be an existing doctor")
     # Verify or ensure patient exists
     p_stmt = select(PatientProfile).where(PatientProfile.id == payload.patient_id)
     p_res = await db.execute(p_stmt)
@@ -123,7 +133,7 @@ async def break_glass_override(
 
     now = utcnow()
     expires_at = now + timedelta(hours=BREAK_GLASS_HOURS)
-    physician_id = payload.physician_id or uuid.uuid4()
+    physician_id = payload.physician_id
 
     grant = ConsentGrant(
         patient_id=payload.patient_id,
@@ -145,8 +155,17 @@ async def break_glass_override(
     client_ip = request.client.host if request.client else None
     await log_audit_event(
         db=db,
-        actor_id=f"{payload.treating_physician_name} ({payload.witness_staff_id})",
+        actor_id=str(caller.id),
         action_type="BREAK_GLASS_OVERRIDE",
+        patient_id=str(payload.patient_id),
+        ip_address=client_ip,
+        severity="CRITICAL",
+    )
+    # audit_logs has no details column; record the authorizing doctor as a paired row.
+    await log_audit_event(
+        db=db,
+        actor_id=str(physician_id),
+        action_type="BREAK_GLASS_AUTHORIZER",
         patient_id=str(payload.patient_id),
         ip_address=client_ip,
         severity="CRITICAL",

@@ -110,15 +110,22 @@ expect "patient revoke" 200
 req GET "/patients/$PATIENT_ID/dossier" "" "X-Physician-Id: $DOCTOR_ID"
 expect "doctor dossier after revoke" 403
 
-# 7. break-glass
+# 7. identity guards on grant / break-glass
+req POST /consent/grant "{\"patient_id\":\"$PATIENT_ID\",\"physician_id\":\"$DOCTOR_ID\"}"
+expect "grant without identity header rejected" 401
+req POST /consent/break-glass "{\"patient_id\":\"$PATIENT_ID\",\"treating_physician_name\":\"Smoke Doctor\",\"witness_staff_id\":\"W-001\",\"justification\":\"Unconscious patient in ER, needs allergy history now\"}" \
+  "X-Admin-Id: $REGISTRAR_ID"
+expect "break-glass without doctor id rejected" 422
+
+# 8. break-glass
 req POST /consent/break-glass "{\"patient_id\":\"$PATIENT_ID\",\"physician_id\":\"$DOCTOR_ID\",\"treating_physician_name\":\"Smoke Doctor\",\"witness_staff_id\":\"W-001\",\"justification\":\"short\"}" \
-  "X-Physician-Id: $DOCTOR_ID"
+  "X-Admin-Id: $REGISTRAR_ID"
 expect "break-glass short justification rejected" 400 422
 req POST /consent/break-glass "{\"patient_id\":\"$PATIENT_ID\",\"physician_id\":\"$DOCTOR_ID\",\"treating_physician_name\":\"Smoke Doctor\",\"witness_staff_id\":\"W-001\",\"justification\":\"Unconscious patient in ER, needs allergy history now\"}" \
-  "X-Physician-Id: $DOCTOR_ID"
+  "X-Admin-Id: $REGISTRAR_ID"
 expect "break-glass valid justification + witness" 200 201
 
-# 8. audit as super_admin
+# 9. audit as super_admin
 req GET "/audit/logs?limit=500" "" "X-Admin-Id: $ADMIN_ID"
 if expect "audit logs as super_admin" 200; then
   ACTIONS="$(json_get '[.[].action_type] | join(" ")' <<<"$BODY")"

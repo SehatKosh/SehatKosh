@@ -234,7 +234,9 @@ async def test_revoke_denies_read(client, fake_clock):
 
 
 async def test_legacy_grant_respects_revoked_at(client, fake_clock):
-    g = await client.post("/api/v1/consent/grant", json={"patient_id": str(PATIENT), "physician_id": str(DOCTOR)})
+    g = await client.post(
+        "/api/v1/consent/grant", json={"patient_id": str(PATIENT), "physician_id": str(DOCTOR)}, headers=pat()
+    )
     assert g.status_code == 201
     assert (await dossier(client)).status_code == 200
     async with Session() as s:
@@ -275,17 +277,20 @@ async def test_break_glass_validation_and_2h_grant(client, fake_clock):
         "witness_staff_id": "NURSE-042",
         "justification": "Unconscious patient in ER after road traffic accident.",
     }
-    assert (await client.post("/api/v1/consent/break-glass", json={**base, "justification": "too short"})).status_code == 422
+    r_short = await client.post("/api/v1/consent/break-glass", headers=reg(), json={**base, "justification": "too short"})
+    assert r_short.status_code == 422
     r_ws = await client.post(
         "/api/v1/consent/break-glass",
+        headers=reg(),
         json={**base, "justification": " " * 25 + "short"},
     )
     assert r_ws.status_code == 422
     no_witness = {k: v for k, v in base.items() if k != "witness_staff_id"}
-    assert (await client.post("/api/v1/consent/break-glass", json=no_witness)).status_code == 422
-    assert (await client.post("/api/v1/consent/break-glass", json={**base, "witness_staff_id": "  "})).status_code == 422
+    assert (await client.post("/api/v1/consent/break-glass", headers=reg(), json=no_witness)).status_code == 422
+    r_blank = await client.post("/api/v1/consent/break-glass", headers=reg(), json={**base, "witness_staff_id": "  "})
+    assert r_blank.status_code == 422
 
-    r = await client.post("/api/v1/consent/break-glass", json=base)
+    r = await client.post("/api/v1/consent/break-glass", headers=reg(), json=base)
     assert r.status_code == 201
     g = r.json()
     assert g["is_break_glass"] is True
@@ -314,6 +319,7 @@ async def test_audit_rows_for_every_action(client, fake_clock):
     await client.post(f"/api/v1/consent/grants/{grant['id']}/revoke", headers=pat())
     await client.post(
         "/api/v1/consent/break-glass",
+        headers=reg(),
         json={
             "patient_id": str(OTHER_PATIENT),
             "physician_id": str(DOCTOR),
@@ -356,3 +362,86 @@ async def test_audit_rows_are_append_only(client, fake_clock):
     # No mutation routes exposed.
     paths = {(r.path, m) for r in app.routes for m in getattr(r, "methods", set())}
     assert not any("audit" in p and m in {"PUT", "PATCH", "DELETE"} for p, m in paths)
+
+
+# --- identity guards on /consent/grant and /consent/break-glass ---------------
+def _grant_body(p=PATIENT, d=DOCTOR):
+    return {"patient_id": str(p), "physician_id": str(d)}
+
+
+def _bg_body(**kw):
+    body = {
+        "patient_id": str(PATIENT),
+        "physician_id": str(DOCTOR),
+        "treating_physician_name": "Dr. Ayesha Malik",
+        "witness_staff_id": "NURSE-042",
+        "justification": "Unconscious patient in ER after road traffic accident.",
+    }
+    body.update(kw)
+    return body
+
+
+async def test_grant_requires_identity_header(client):
+    assert (await client.post("/api/v1/consent/grant", json=_grant_body())).status_code == 401
+
+
+async def test_grant_rejects_non_patient_roles(client):
+    for h in (doc(), reg()):
+        assert (await client.post("/api/v1/consent/grant", json=_grant_body(), headers=h)).status_code == 403
+
+
+async def test_grant_rejects_other_patients_id(client):
+    r = await client.post("/api/v1/consent/grant", json=_grant_body(p=OTHER_PATIENT), headers=pat())
+    assert r.status_code == 403
+
+
+async def test_grant_happy_path(client, fake_clock):
+    r = await client.post("/api/v1/consent/grant", json=_grant_body(), headers=pat())
+    assert r.status_code == 201
+    assert r.json()["patient_id"] == str(PATIENT) and r.json()["physician_id"] == str(DOCTOR)
+    assert (await dossier(client)).status_code == 200
+
+
+async def test_break_glass_requires_identity_header(client):
+    assert (await client.post("/api/v1/consent/break-glass", json=_bg_body())).status_code == 401
+
+
+async def test_break_glass_rejects_non_registrar_roles(client):
+    for h in (doc(), pat()):
+        assert (await client.post("/api/v1/consent/break-glass", json=_bg_body(), headers=h)).status_code == 403
+
+
+async def test_break_glass_doctor_id_validation(client):
+    no_doc = {k: v for k, v in _bg_body().items() if k != "physician_id"}
+    assert (await client.post("/api/v1/consent/break-glass", json=no_doc, headers=reg())).status_code == 422
+    bad = await client.post("/api/v1/consent/break-glass", json=_bg_body(physician_id="not-a-uuid"), headers=reg())
+    assert bad.status_code == 422
+    unknown = await client.post(
+        "/api/v1/consent/break-glass", json=_bg_body(physician_id=str(uuid.uuid4())), headers=reg()
+    )
+    assert unknown.status_code == 422
+    not_doc = await client.post(
+        "/api/v1/consent/break-glass", json=_bg_body(physician_id=str(OTHER_PATIENT)), headers=reg()
+    )
+    assert not_doc.status_code == 422
+    self_auth = await client.post(
+        "/api/v1/consent/break-glass", json=_bg_body(physician_id=str(REGISTRAR)), headers=reg()
+    )
+    assert self_auth.status_code in (400, 403, 422)
+
+
+async def test_break_glass_short_justification(client):
+    r = await client.post("/api/v1/consent/break-glass", json=_bg_body(justification="too short"), headers=reg())
+    assert r.status_code == 422
+
+
+async def test_break_glass_happy_path_audits_registrar_and_doctor(client, fake_clock):
+    r = await client.post("/api/v1/consent/break-glass", json=_bg_body(), headers=reg())
+    assert r.status_code == 201
+    assert r.json()["physician_id"] == str(DOCTOR) and r.json()["is_break_glass"] is True
+    async with Session() as s:
+        rows = (await s.execute(select(AuditLog).where(AuditLog.action_type.like("BREAK_GLASS_%")))).scalars().all()
+    by_action = {row.action_type: row for row in rows}
+    assert by_action["BREAK_GLASS_OVERRIDE"].actor_id == str(REGISTRAR)
+    assert by_action["BREAK_GLASS_AUTHORIZER"].actor_id == str(DOCTOR)
+    assert all(row.patient_id == str(PATIENT) and row.severity == "CRITICAL" for row in rows)

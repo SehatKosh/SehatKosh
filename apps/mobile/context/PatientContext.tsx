@@ -48,7 +48,11 @@ import {
   getHasEverConnectedTelemetry,
   getHealthConnectedStatus,
   logManualVitals,
-  requestHealthPermissions,
+  requestHealthPermissionsDetailed,
+  isGrantedState,
+  type TelemetryConnectionState,
+  type TelemetryMeasuredAt,
+  type TelemetryProvenance,
   setHealthConnectedStatus,
   SevenDayBaseline,
   syncDailySummaryToEmr,
@@ -87,7 +91,11 @@ export interface PatientTelemetry {
   medicationsTaken: number;
   medicationsTotal: number;
   lastSyncedAt?: string | null;
-  dataSource?: "health_connect" | "healthkit" | "simulated" | "fallback";
+  dataSource?: "health_connect" | "healthkit" | "manual" | "simulated" | "fallback";
+  provenance?: TelemetryProvenance;
+  measuredAt?: TelemetryMeasuredAt;
+  connectionState?: TelemetryConnectionState;
+  connectionError?: string | null;
 }
 
 export type BackendStatus = "unknown" | "online" | "offline" | "error";
@@ -445,7 +453,14 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         glucoseMgDl: snap.glucoseMgDl,
         lastSyncedAt: snap.lastSyncedAt,
         dataSource: snap.dataSource,
+        provenance: snap.provenance,
+        measuredAt: snap.measuredAt,
+        connectionState: snap.connectionState,
+        connectionError: snap.connectionError ?? null,
       }));
+      if (snap.connectionState && snap.connectionState !== "error") {
+        setIsHealthConnected(isGrantedState(snap.connectionState));
+      }
 
       // Load 30-day rolling summaries & compute 7-day baseline
       const rollup = await getDailyTelemetryRollup();
@@ -470,8 +485,15 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
   const connectHealth = async (): Promise<boolean> => {
     setIsSyncing(true);
     try {
-      const granted = await requestHealthPermissions();
-      setIsHealthConnected(granted);
+      const res = await requestHealthPermissionsDetailed();
+      const granted = isGrantedState(res.state);
+      setTelemetry((prev) => ({
+        ...prev,
+        connectionState: res.state,
+        connectionError: res.error ?? null,
+      }));
+      // A thrown error is not a denial: keep the previous connected flag.
+      if (res.state !== "error") setIsHealthConnected(granted);
       if (granted) {
         setHasEverConnected(true);
         await syncTelemetryNow();
@@ -510,6 +532,8 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         glucoseMgDl: snapshot.glucoseMgDl,
         lastSyncedAt: snapshot.lastSyncedAt,
         dataSource: snapshot.dataSource,
+        provenance: snapshot.provenance,
+        measuredAt: snapshot.measuredAt,
       }));
       setDailyRollup(rollup);
       setSevenDayBaseline(computeSevenDayBaseline(rollup));

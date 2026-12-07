@@ -1,5 +1,5 @@
 import { Clock, Shield, ShieldCheck } from "lucide-react-native";
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenHeader } from "../components/ScreenHeader";
 import { ConsentEntry, useConsents } from "../context/ConsentContext";
@@ -96,7 +96,10 @@ function ConsentCard({
 export default function DoctorApprovalsScreen() {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { consents, approve, reject, revoke, error, isOffline, refresh, isLoading } = useConsents();
+  const { consents, approve, reject, revoke, error, isOffline, refresh, isLoading, lastCheckedAt } =
+    useConsents();
+  // Consent screen: an unknown state must never read as "no one has access".
+  const loaded = lastCheckedAt !== null;
 
   const pending = consents.filter((c) => c.status === "pending");
   const active = consents.filter((c) => c.status === "approved");
@@ -130,7 +133,23 @@ export default function DoctorApprovalsScreen() {
       >
         <ScreenHeader title="Doctor Access" />
 
-        {error && (
+        {!loaded && !error && (
+          <View style={[styles.empty, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <ActivityIndicator color={colors.textMuted} />
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>Checking doctor access…</Text>
+          </View>
+        )}
+
+        {!loaded && error && (
+          <View style={[styles.errorBox, { borderColor: "#FDE68A", backgroundColor: "#FFFBEB" }]}>
+            <Text style={[styles.errorText, { color: "#B45309" }]}>Can't check right now.</Text>
+            <Text onPress={refresh} style={styles.retryText}>
+              {isLoading ? "Checking…" : "Retry"}
+            </Text>
+          </View>
+        )}
+
+        {loaded && error && (
           <View style={[styles.errorBox, { borderColor: isOffline ? "#FDE68A" : "#FECACA", backgroundColor: isOffline ? "#FFFBEB" : "#FEF2F2" }]}>
             <Text style={[styles.errorText, { color: isOffline ? "#B45309" : "#B91C1C" }]}>
               {isOffline ? "Offline — can't check doctor requests right now." : error}
@@ -141,7 +160,7 @@ export default function DoctorApprovalsScreen() {
           </View>
         )}
 
-        {consents.length === 0 ? (
+        {!loaded ? null : consents.length === 0 ? (
           <View style={[styles.empty, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <ShieldCheck size={28} color={colors.textMuted} />
             <Text style={[styles.emptyText, { color: colors.textSecondary }]}>

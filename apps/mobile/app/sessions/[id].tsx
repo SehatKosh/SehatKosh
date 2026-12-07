@@ -208,7 +208,7 @@ export default function SessionDetailScreen() {
           {encounter.doctor}
         </Text>
         <Text style={[styles.facilitySub, { color: colors.textSecondary }]}>
-          {encounter.facility} · {encounter.specialty}
+          {[encounter.facility, encounter.specialty].filter(Boolean).join(" · ")}
         </Text>
         <Text style={[styles.dateSub, { color: colors.textMuted }]}>
           {encounter.date}

@@ -48,7 +48,7 @@ export interface StructuredClinicalExtraction {
 export const OCR_STRUCTURER_SYSTEM_PROMPT = `You are a strict clinical data structuring parser for SehatKosh EMR. Your ONLY job is to convert raw bilingual (English and Urdu) medical OCR text into a single valid JSON object matching the exact schema below.
 
 STRICT OUTPUT RULES:
-1. Output ONLY raw, valid JSON. Do NOT wrap output in \`\`\`json markdown fences, do NOT include explanations, greetings, or trailing commentary.
+1. Output ONLY raw, valid JSON. Do NOT wrap output in \`\`\`json markdown fences, do NOT include explanations, greetings, or trailing commentary. Emit compact single-line JSON with no indentation or extra whitespace.
 2. Preserve exact numbers, units, drug names, and Urdu dosage instructions as written in the source text. NEVER invent, guess, or autocomplete missing dosages, diagnoses, or lab values.
 3. If the OCR text contains "[illegible]" or unclear handwriting, preserve "[illegible]" in the string and set "requires_manual_review": true.
 4. Parse pipe-delimited lab rows (e.g., "Hemoglobin | 13.2 | g/dL | 13.0-17.0") into the "lab_observations" array.
@@ -259,7 +259,7 @@ function parseMedLine(line: string): StructuredMedication | null {
     /\b(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|units))\b/i
   );
   const freqMatch = cleaned.match(
-    /\b(OD|BD|BID|TDS|TID|QID|PRN|SOS|HS|STAT|1-0-1|1-1-1|0-0-1|once daily|twice daily|thrice daily|three times a day)\b/i
+    /\b(OD|BD|BID|TDS|TID|QID|PRN|SOS|HS|STAT|1-0-1|1-1-1|0-0-1|[0-2]\s*\+\s*[0-2](?:\s*\+\s*[0-2])?|once daily|twice daily|thrice daily|three times a day)\b/i
   );
   const durationMatch = cleaned.match(
     /\b(?:x|for)?\s*(\d+\s*(?:days?|d|weeks?|wks?|months?|mos?))\b/i
@@ -284,6 +284,11 @@ function parseMedLine(line: string): StructuredMedication | null {
   if (durationMatch) {
     namePart = namePart.replace(durationMatch[0], " ");
   }
+  // Timing phrases belong in instructions (full line kept there), not the name.
+  namePart = namePart.replace(
+    /\b(?:(?:after|before|with)\s+(?:meals?|food|breakfast|lunch|dinner)|at\s+(?:night|bedtime)|(?:on\s+)?empty\s+stomach)\b/gi,
+    " "
+  );
   namePart = namePart.replace(/\s{2,}/g, " ").replace(/^[-\s:/]+|[-\s:/]+$/g, "");
 
   if (!namePart) {
@@ -293,7 +298,9 @@ function parseMedLine(line: string): StructuredMedication | null {
   return {
     name: namePart,
     strength: strengthMatch ? strengthMatch[1].trim() : null,
-    dosage_frequency: freqMatch ? freqMatch[1].toUpperCase() : null,
+    dosage_frequency: freqMatch
+      ? freqMatch[1].replace(/\s*\+\s*/g, "-").toUpperCase()
+      : null,
     duration: durationMatch ? durationMatch[1].trim() : null,
     instructions_urdu_or_eng: instructions || (cleaned !== namePart ? cleaned : null),
     has_illegible_part: cleaned.toLowerCase().includes("[illegible]"),
@@ -324,7 +331,10 @@ export function deterministicParseScribeText(
   };
 
   const medCueRegex =
-    /\b(tab\.?|cap\.?|syp\.?|inj\.?|cream|drops|inhaler|mg|mcg|ml|iu|od|bd|bid|tds|tid|qid|prn|hs)\b|[\u0600-\u06FF]/i;
+    /\b(tab\.?|cap\.?|syp\.?|inj\.?|cream|drops|inhaler|mg|mcg|ml|iu|od|bd|bid|tds|tid|qid|prn|hs)\b|\b[0-2]\s*\+\s*[0-2](?:\s*\+\s*[0-2])?\b|[\u0600-\u06FF]/i;
+  // Whitelisted analyte with a value and optional unit/range, no pipe table needed.
+  const simpleLabRegex =
+    /^(HbA1c|FBS|RBS|Hb|WBC|Platelets?|Creatinine|Urea|ALT|AST|TSH|LDL|HDL|Triglycerides|Cholesterol)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*([^\d\s()][^\s()]*)?\s*(?:\(?\s*(\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?)\s*\)?)?\s*$/i;
   const facilityCueRegex =
     /\b(hospital|clinic|medical\s+center|laboratory|lab|diagnostics|healthcare|poly\s*clinic|centre)\b/i;
 
@@ -348,6 +358,20 @@ export function deterministicParseScribeText(
           continue;
         }
       }
+    }
+
+    // 1b. Simple "<analyte> <value> <unit?>" lab line (whitelist only)
+    const simpleLab = line.match(simpleLabRegex);
+    if (simpleLab) {
+      const refRange = simpleLab[4] ? simpleLab[4].trim() : null;
+      labObservations.push({
+        test_name: simpleLab[1],
+        value: simpleLab[2],
+        unit: simpleLab[3] ? simpleLab[3].trim() : null,
+        reference_range: refRange,
+        flag: computeNumericFlag(simpleLab[2], refRange),
+      });
+      continue;
     }
 
     // 2. Doctor & facility metadata
@@ -459,6 +483,8 @@ function extractContentFromCompletion(body: Record<string, unknown>): string | n
   return null;
 }
 
+const OCR_STRUCTURE_TIMEOUT_MS = 90_000;
+
 export async function structureScribeText(
   rawText: string
 ): Promise<StructuredClinicalExtraction> {
@@ -470,7 +496,8 @@ export async function structureScribeText(
   const aviBaseUrl = await getAviBaseUrl();
   const endpoint = `${aviBaseUrl}/v1/chat/completions`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const timer = setTimeout(() => controller.abort(), OCR_STRUCTURE_TIMEOUT_MS);
+  const startedAt = Date.now();
 
   try {
     let res = await fetch(endpoint, {
@@ -510,8 +537,6 @@ export async function structureScribeText(
       });
     }
 
-    clearTimeout(timer);
-
     if (!res.ok) {
       throw new Error(`MedGemma returned HTTP ${res.status}`);
     }
@@ -524,14 +549,17 @@ export async function structureScribeText(
 
     const sanitizedJson = stripMarkdownFences(rawContent);
     const parsed = JSON.parse(sanitizedJson) as Record<string, unknown>;
-    return normalizeStructuredJson(parsed, trimmed, "medgemma");
+    const result = normalizeStructuredJson(parsed, trimmed, "medgemma");
+    console.log(`[ocrStructurer] MedGemma structuring ok in ${Date.now() - startedAt} ms`);
+    return result;
   } catch (err) {
-    clearTimeout(timer);
     console.warn(
-      "[ocrStructurer] MedGemma unavailable or returned invalid JSON; using deterministic fallback:",
+      `[ocrStructurer] MedGemma unavailable or returned invalid JSON after ${Date.now() - startedAt} ms; using deterministic fallback:`,
       err
     );
     return deterministicParseScribeText(trimmed);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

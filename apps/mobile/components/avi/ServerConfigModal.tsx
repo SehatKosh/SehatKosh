@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -94,7 +96,11 @@ export function ServerConfigModal({
     };
   }, [visible]);
 
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scrollToResultsRef = useRef(false);
+
   const handleTestBoth = async () => {
+    Keyboard.dismiss();
     setTesting(true);
     setAviTestResult(null);
     setScribeTestResult(null);
@@ -123,6 +129,7 @@ export function ServerConfigModal({
       ]);
       setAviTestResult(aviRes);
       setScribeTestResult(scribeRes);
+      scrollToResultsRef.current = true;
       setApiTestResult(apiRes);
     } finally {
       setTesting(false);
@@ -144,6 +151,13 @@ export function ServerConfigModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const confirmReset = () => {
+    Alert.alert("Reset to defaults?", "This replaces all server URLs and the scanner key with the defaults.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Reset", style: "destructive", onPress: () => void handleReset() },
+    ]);
   };
 
   const handleReset = async () => {
@@ -212,6 +226,13 @@ export function ServerConfigModal({
               </View>
 
               <ScrollView
+                ref={scrollRef}
+                onContentSizeChange={() => {
+                  if (scrollToResultsRef.current) {
+                    scrollToResultsRef.current = false;
+                    scrollRef.current?.scrollToEnd({ animated: true });
+                  }
+                }}
                 style={styles.scrollBody}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
@@ -234,6 +255,9 @@ export function ServerConfigModal({
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    spellCheck={false}
+                    keyboardType="url"
+                    textContentType="URL"
                     style={[
                       styles.endpointInput,
                       {
@@ -265,6 +289,9 @@ export function ServerConfigModal({
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    spellCheck={false}
+                    keyboardType="url"
+                    textContentType="URL"
                     style={[
                       styles.endpointInput,
                       {
@@ -322,6 +349,9 @@ export function ServerConfigModal({
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    spellCheck={false}
+                    keyboardType="url"
+                    textContentType="URL"
                     style={[
                       styles.endpointInput,
                       {
@@ -458,7 +488,7 @@ export function ServerConfigModal({
               </View>
 
               <TouchableOpacity
-                onPress={handleReset}
+                onPress={confirmReset}
                 activeOpacity={0.7}
                 style={styles.resetLink}
               >

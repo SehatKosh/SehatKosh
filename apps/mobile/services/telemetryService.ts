@@ -22,6 +22,8 @@ export type TelemetryMeasuredAt = Partial<Record<TelemetryMetric, string>>;
 export type TelemetryManualMetrics = Partial<Record<TelemetryMetric, true>>;
 
 export const HEALTH_CONNECTED_STORAGE_KEY = "@sehatkosh/health_connected";
+/** Profile that connected Health Connect/HealthKit; device health data belongs to that profile only. */
+export const HEALTH_CONNECT_OWNER_KEY = "@sehatkosh/health_connect_owner_profile_id";
 export const HAS_EVER_CONNECTED_TELEMETRY_KEY = "@sehatkosh/has_ever_connected_telemetry";
 export const LAST_TELEMETRY_STORAGE_KEY = "@sehatkosh/last_telemetry";
 /** Primary persisted daily telemetry history (newest first, max 30 days). */
@@ -178,10 +180,21 @@ export async function setHasEverConnectedTelemetry(everConnected: boolean): Prom
   } catch {}
 }
 
+/** True only when the active profile is the one that connected device health. Legacy (no owner) = false. */
+async function isActiveProfileHealthOwner(): Promise<boolean> {
+  try {
+    const owner = await AsyncStorage.getItem(HEALTH_CONNECT_OWNER_KEY);
+    const activeId = (await loadActiveProfile())?.id || FALLBACK_PROFILE_ID;
+    return Boolean(owner) && owner === activeId;
+  } catch {
+    return false;
+  }
+}
+
 export async function getHealthConnectedStatus(): Promise<boolean> {
   try {
     const saved = await AsyncStorage.getItem(HEALTH_CONNECTED_STORAGE_KEY);
-    return saved === "true";
+    return saved === "true" && (await isActiveProfileHealthOwner());
   } catch {
     return false;
   }
@@ -191,7 +204,11 @@ export async function setHealthConnectedStatus(connected: boolean): Promise<void
   try {
     await AsyncStorage.setItem(HEALTH_CONNECTED_STORAGE_KEY, connected ? "true" : "false");
     if (connected) {
+      const activeId = (await loadActiveProfile())?.id || FALLBACK_PROFILE_ID;
+      await AsyncStorage.setItem(HEALTH_CONNECT_OWNER_KEY, activeId);
       await setHasEverConnectedTelemetry(true);
+    } else {
+      await AsyncStorage.removeItem(HEALTH_CONNECT_OWNER_KEY);
     }
   } catch {}
 }
@@ -752,7 +769,11 @@ async function writeStoredHistory(history: DailyTelemetrySummary[]): Promise<voi
 }
 
 export async function getDailyTelemetryRollup(): Promise<DailyTelemetrySummary[]> {
-  const stored = await readStoredHistory();
+  let stored = await readStoredHistory();
+  // Hide device-health rows saved under this profile before ownership was tracked.
+  if (stored && stored.length > 0 && !(await isActiveProfileHealthOwner())) {
+    stored = stored.filter((d) => d.source !== "Health Connect" && d.source !== "Apple Health");
+  }
   if (stored && stored.length > 0) {
     return [...stored].sort((a, b) => b.date.localeCompare(a.date));
   }
@@ -1705,6 +1726,8 @@ export async function fetchLiveTelemetry(): Promise<UnifiedTelemetrySnapshot> {
     const cached = await AsyncStorage.getItem(snapshotKey);
     if (cached) {
       const parsed = JSON.parse(cached) as UnifiedTelemetrySnapshot;
+      const deviceData = parsed.dataSource === "health_connect" || parsed.dataSource === "healthkit";
+      if (deviceData && !(await isActiveProfileHealthOwner())) throw new Error("not health owner");
       const derived = deriveActivityFromSteps(parsed.steps, parsed.distanceKm, parsed.activeKcal);
       // Stored values stay "cached" (never relabelled as simulated).
       return {
@@ -1794,7 +1817,10 @@ export async function logManualVitals(
     if (raw) {
       const cached = JSON.parse(raw) as UnifiedTelemetrySnapshot;
       // Only carry forward values captured today (legacy snapshots without a date are kept).
-      if (!cached.snapshotDate || cached.snapshotDate === today) {
+      const foreignDevice =
+        (cached.dataSource === "health_connect" || cached.dataSource === "healthkit") &&
+        !(await isActiveProfileHealthOwner());
+      if (!foreignDevice && (!cached.snapshotDate || cached.snapshotDate === today)) {
         baseSnapshot = { ...EMPTY_TELEMETRY, ...cached };
       }
     }

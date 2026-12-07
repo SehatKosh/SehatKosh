@@ -122,7 +122,11 @@ export function AviHeaderControls({
         navigationBarTranslucent
         onRequestClose={() => setDrawerOpen(false)}
       >
-        <View style={styles.drawerRoot}>
+        <View
+          style={styles.drawerRoot}
+          importantForAccessibility={drawerOpen ? "auto" : "no-hide-descendants"}
+          accessibilityElementsHidden={!drawerOpen}
+        >
           <AnimatedView
             entering={SlideInLeft.duration(240)}
             style={[

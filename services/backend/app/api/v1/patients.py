@@ -8,9 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.identity import require_profile
 from app.core.security import log_audit_event, require_active_consent
 from app.models.consent import ConsentGrant
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.schemas.encounter import EncounterRead
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
@@ -60,6 +62,9 @@ class PatientDossierResponse(BaseModel):
 async def search_patient_by_cnic(
     cnic: str = Query(..., description="Patient CNIC to search"),
     db: AsyncSession = Depends(get_db),
+    _caller: Profile = Depends(
+        require_profile("registrar", "doctor", "hospital_admin", "super_admin")
+    ),
 ) -> PatientDemographics:
     """
     Registrar search desk endpoint.

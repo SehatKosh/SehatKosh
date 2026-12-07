@@ -49,8 +49,17 @@ export default function ProfileScreen() {
     setEditingWeight(false);
   };
 
-  const removeAllergy = (id: string) => {
-    updateProfileHealth({ allergies: allergies.filter((a) => a.id !== id) }).catch(() => {});
+  const removeAllergy = (id: string, allergen: string) => {
+    Alert.alert("Remove allergy?", `Remove "${allergen}" from your allergies? Avi uses this for safety checks.`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Remove",
+        style: "destructive",
+        onPress: () => {
+          updateProfileHealth({ allergies: allergies.filter((a) => a.id !== id) }).catch(() => {});
+        },
+      },
+    ]);
   };
 
   const accent = colors.tabBarActive;
@@ -69,6 +78,7 @@ export default function ProfileScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.canvas }]}>
       <ScrollView
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
           paddingHorizontal: 20,
           paddingTop: Math.max(insets.top, 16) + 4,
@@ -179,7 +189,7 @@ export default function ProfileScreen() {
               </View>
               <Text style={[styles.badge, { color: tone }]}>{a.severity}</Text>
               <TouchableOpacity
-                onPress={() => removeAllergy(a.id)}
+                onPress={() => removeAllergy(a.id, a.allergen)}
                 hitSlop={8}
                 accessibilityLabel={`Remove ${a.allergen}`}
               >

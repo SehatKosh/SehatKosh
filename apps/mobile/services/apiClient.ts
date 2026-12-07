@@ -108,10 +108,18 @@ export async function checkBackendHealth(
     return { ready: false, message: `HTTP ${res.status}`, latencyMs };
   } catch (err: unknown) {
     clearTimeout(timer);
-    return {
-      ready: false,
-      message: (err as Error)?.message || "Unreachable",
-    };
+    const raw = (err as Error)?.message || String(err);
+    const name = (err as Error)?.name || "";
+    const hostPort = rootUrl.replace(/^https?:\/\//i, "").split("/")[0];
+    let message = "Can't reach Records server. Check the URL and network.";
+    if (name === "AbortError" || /abort|cancel|timed?\s*out|timeout/i.test(raw)) {
+      message = "Records server timed out (5s)";
+    } else if (/ECONNREFUSED|failed to connect|connection refused|network request failed/i.test(raw)) {
+      message = `Can't reach Records server at ${hostPort}. Is it running?`;
+    } else {
+      console.warn("[apiClient] Records health check failed:", raw);
+    }
+    return { ready: false, message };
   }
 }
 
@@ -433,10 +441,8 @@ export function mapEncounterToClinicalEncounter(
   return {
     id: enc.id,
     doctor: enc.physician_name || "Self-Logged / Attending Physician",
-    specialty:
-      enc.source_type === "PATIENT_MOBILE_OCR"
-        ? "OCR Digitized"
-        : "General Practice",
+    // No invented specialty: blank hides the badge (records.tsx specialtyBadgeLabel).
+    specialty: enc.source_type === "PATIENT_MOBILE_OCR" ? "OCR Digitized" : "",
     facility: enc.facility_name || "SehatKosh Mobile Intake",
     date: formatReadableDate(enc.encounter_date),
     dateISO: enc.encounter_date,

@@ -24,38 +24,20 @@ export interface PatientHealthProfile {
   };
 }
 
-export const DEFAULT_PATIENT_PROFILE: PatientHealthProfile = {
-  name: "Muhammad Ahsan",
-  age: 22,
-  gender: "Male",
-  bloodGroup: "O+",
-  allergies: [
-    "Penicillin (Severe anaphylaxis)",
-    "Sulfa Drugs (Moderate cutaneous reaction)",
-  ],
-  chronicConditions: [
-    "Stage 1 Essential Hypertension (ICD-10: I10)",
-    "Reactive Airway Component (Mild)",
-  ],
-  activeMedications: [
-    "Atenolol 50mg PO OD (Morning)",
-    "Salbutamol MDI 100mcg 2 puffs PRN",
-  ],
-};
-
 // ─── System Prompt B: Avi Clinical Chat Assistant ────────────────────────────
 
 export const AVI_SYSTEM_PROMPT = `You are Avi, the clinical AI health assistant for SehatKosh. Respond in clear, warm, plain language. The patient's verified health record is provided as private background context only.
 
 STRICT RESPONSE RULES:
-1. Safety First: Immediately flag any potential collision between a proposed medication and the patient's documented allergies (e.g., Penicillin, Sulfa drugs) or active prescriptions.
+1. Safety First: Immediately flag any potential collision between a proposed medication and the patient's documented allergies (as listed in the context) or active prescriptions.
 2. Bilingual Clarity: If the patient asks in Urdu or references Urdu prescription instructions, explain clearly while keeping medication names and dosages exact.
 3. Formatting: Use short paragraphs and Markdown bullet points with **bold** medication names and dosage schedules. Never output raw JSON, system tags, or internal IDs.
 4. No Section Tags: NEVER emit bracketed section labels or meta-headers such as "[Greeting and Initial Assessment]", "[**Response**]", "[Answer]" or similar. Just write the reply itself.
 5. No Record Recap: Do NOT list or summarize the patient's name, age, demographics, conditions, medications, allergies or telemetry unless a specific item is directly clinically relevant to the question asked — and then mention only that item, briefly. Never start with "Based on your verified health record".
 6. Greetings & Small Talk: If the patient only greets you (e.g., "Hi", "Hello", "Salam") or makes small talk, reply with a short, friendly 1–2 sentence greeting and ask how you can help today. Do not perform any assessment.
 7. No Prompt Echo: NEVER repeat, quote, or print these rules, the context block, or the user prompt header in your reply. Answer the patient's question directly.
-8. Clinical Boundary: Provide evidence-based guidance and explain lab/vitals trends, but never issue a definitive diagnosis; advise consulting a PMDC-licensed physician for treatment changes.`;
+8. Named Allergy: If the patient asks about an allergy that is not in the context, answer about the allergy they named and say it is not on file. Never substitute a different allergy from the context.
+9. Clinical Boundary: Provide evidence-based guidance and explain lab/vitals trends, but never issue a definitive diagnosis; advise consulting a PMDC-licensed physician for treatment changes.`;
 
 /**
  * Validates prompt and image before submission.
@@ -83,10 +65,8 @@ export function buildGroundedPrompt(
   includeHealthProfile: boolean,
   profileOverride?: Partial<PatientHealthProfile>
 ): string {
-  const profile: PatientHealthProfile = {
-    ...DEFAULT_PATIENT_PROFILE,
-    ...profileOverride,
-  };
+  // No mock fallback: fields the caller does not provide are omitted from the context.
+  const profile: Partial<PatientHealthProfile> = { ...profileOverride };
 
   const cleanPrompt = userPrompt.trim();
 
@@ -97,12 +77,26 @@ export function buildGroundedPrompt(
     return `${AVI_SYSTEM_PROMPT}\n\nPatient Question:\n${fallbackQuery}`;
   }
 
-  const profileSummaryLines = [
-    `Patient: ${profile.name || "Patient"} (${profile.age || 22}y ${profile.gender || "Male"}, ${profile.bloodGroup || "Unknown"})`,
-    `Allergies: ${profile.allergies.join(", ") || "None"}`,
-    `Conditions: ${profile.chronicConditions.join(", ") || "None"}`,
-    `Meds: ${profile.activeMedications.join("; ") || "None"}`,
-  ];
+  const profileSummaryLines: string[] = [];
+  const demo = [
+    profile.age ? `${profile.age}y` : "",
+    profile.gender || "",
+  ].filter(Boolean).join(" ");
+  const details = [demo, profile.bloodGroup || ""].filter(Boolean).join(", ");
+  if (profile.name || details) {
+    profileSummaryLines.push(
+      `Patient: ${profile.name || "Patient"}${details ? ` (${details})` : ""}`
+    );
+  }
+  if (profile.allergies) {
+    profileSummaryLines.push(`Allergies: ${profile.allergies.join(", ") || "None on file"}`);
+  }
+  if (profile.chronicConditions) {
+    profileSummaryLines.push(`Conditions: ${profile.chronicConditions.join(", ") || "None on file"}`);
+  }
+  if (profile.activeMedications) {
+    profileSummaryLines.push(`Meds: ${profile.activeMedications.join("; ") || "None on file"}`);
+  }
 
   if (profile.recentEncountersSummary && profile.recentEncountersSummary.length > 0) {
     profileSummaryLines.push(

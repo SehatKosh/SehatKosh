@@ -52,6 +52,10 @@ export function ProvenanceBadge({ status = "CLINICIAN_VERIFIED", sourceType, cla
     switch ((src || "").toUpperCase()) {
       case "PATIENT_MOBILE_OCR":
         return { icon: Smartphone, label: "Mobile Scan" };
+      case "PATIENT_SELF_LOG":
+        return { icon: Smartphone, label: "Patient App" };
+      case "WEARABLE_BLE":
+        return { icon: Smartphone, label: "Wearable" };
       case "HOSPITAL_PLUGIN_IMPORT":
         return { icon: Database, label: "External Import" };
       case "HOSPITAL_EMR_NATIVE":

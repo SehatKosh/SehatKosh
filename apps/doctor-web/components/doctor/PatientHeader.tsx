@@ -15,9 +15,7 @@ export function PatientHeader({ patient, onEndSession }: PatientHeaderProps) {
   const [caseRequested, setCaseRequested] = useState(false);
   const [caseToast, setCaseToast] = useState(false);
 
-  const maskedCnic = patient.medicalId
-    ? `37405-*******-${Math.floor(Math.random() * 9) + 1}`
-    : "—";
+  const maskedCnic = patient.cnicMasked || "—";
 
   const severeAllergies = (patient.allergies ?? []).filter((a) => a.severity === "Severe");
   const moderateAllergies = (patient.allergies ?? []).filter((a) => a.severity === "Moderate");

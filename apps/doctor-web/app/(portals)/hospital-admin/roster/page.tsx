@@ -26,12 +26,12 @@ import {
 } from "@/lib/api-client";
 
 import { DemoDataBadge } from "@/components/BackendStatus";
-const DEFAULT_FACILITY_ID = "11111111-1111-1111-1111-111111111111";
+import { getSessionProfile } from "@/lib/session";
 
 export default function HospitalAdminRosterPage() {
   const { showToast } = useToast();
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
-  const [selectedFacilityId, setSelectedFacilityId] = useState<string>(DEFAULT_FACILITY_ID);
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"staff" | "departments">("staff");
 
   const [staff, setStaff] = useState<PractitionerItem[]>([]);
@@ -42,8 +42,10 @@ export default function HospitalAdminRosterPage() {
   useEffect(() => {
     listFacilities().then((facs) => {
       setFacilities(facs);
-      if (facs.length > 0 && !selectedFacilityId) {
-        setSelectedFacilityId(facs[0].id);
+      // Prefer the signed-in admin's own facility; the hardcoded default may not exist.
+      const own = getSessionProfile()?.facility_id;
+      if (own || facs.length > 0) {
+        setSelectedFacilityId(own || facs[0].id);
       }
     });
   }, []);

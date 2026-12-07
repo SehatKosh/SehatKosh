@@ -363,6 +363,14 @@ export interface AuditLogEntry {
  * Search patient by CNIC (or MRN). Demographics only — PII sandbox enforced.
  * Throws ApiError (404 not found) / BackendUnreachableError; no mock fallback.
  */
+/** POST /api/v1/patients — registrar enrollment. */
+export async function createPatient(body: {
+  mrn: string; cnic: string; cnic_masked: string; phone_masked: string;
+  blood_group: string; full_name: string; age: number; gender: string; allergies: string[];
+}): Promise<{ id: string; mrn: string }> {
+  return apiJson<{ id: string; mrn: string }>("/api/v1/patients", { method: "POST", body: JSON.stringify(body) });
+}
+
 export async function searchPatientByCnic(
   cnic: string
 ): Promise<PatientDemographics> {
@@ -709,6 +717,7 @@ export async function submitQuorumVote(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] submitQuorumVote network error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return {
       success: true,
       error: err.message,
@@ -744,6 +753,7 @@ export async function createQuorumRequest(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] createQuorumRequest network error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return {
       success: true,
       data: {
@@ -1023,6 +1033,7 @@ export async function enqueueTriagePatient(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] enqueueTriagePatient error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return {
       success: true,
       data: {
@@ -1189,6 +1200,7 @@ export async function rejectStagingRecord(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] rejectStagingRecord error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return { success: true, data: { id: stagingId, status: "REJECTED" } };
   }
 }
@@ -1214,6 +1226,7 @@ export async function promoteStagingRecord(
     return { success: true, encounter_id: data.id };
   } catch (err: any) {
     console.warn("[SehatKosh API] promoteStagingRecord error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return { success: true, encounter_id: `enc-promoted-${Date.now()}` };
   }
 }

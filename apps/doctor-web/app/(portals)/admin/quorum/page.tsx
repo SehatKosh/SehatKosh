@@ -63,7 +63,8 @@ export default function QuorumSecurityPage() {
     try {
       const result = await submitQuorumVote(id, "APPROVE");
       if (result.error) {
-        showToast(`Vote recorded locally: ${result.error}`);
+        showToast(`Vote failed: ${result.error}`, "error");
+        return;
       } else {
         showToast("Quorum vote recorded: APPROVE. Status updated.");
       }
@@ -85,7 +86,7 @@ export default function QuorumSecurityPage() {
       );
     } catch (err) {
       console.error("Co-sign error:", err);
-      showToast("Co-sign recorded in local session.");
+      showToast("Co-sign failed.", "error");
     } finally {
       setConfirmingId(null);
       setLoading(false);
@@ -97,7 +98,8 @@ export default function QuorumSecurityPage() {
     try {
       const result = await submitQuorumVote(id, "REJECT");
       if (result.error) {
-        showToast(`Rejection recorded: ${result.error}`);
+        showToast(`Rejection failed: ${result.error}`, "error");
+        return;
       } else {
         showToast("Quorum vote recorded: REJECT. Action cancelled.");
       }
@@ -107,7 +109,7 @@ export default function QuorumSecurityPage() {
       );
     } catch (err) {
       console.error("Rejection error:", err);
-      showToast("Action cancelled.");
+      showToast("Rejection failed.", "error");
     } finally {
       setConfirmingId(null);
       setLoading(false);
@@ -135,6 +137,8 @@ export default function QuorumSecurityPage() {
         setNewTargetId("");
         setNewJustification("");
         loadActions();
+      } else {
+        showToast(res.error || "Failed to create quorum action.", "error");
       }
     } catch (err) {
       console.error("Create quorum error:", err);

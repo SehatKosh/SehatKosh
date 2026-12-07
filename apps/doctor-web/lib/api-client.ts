@@ -991,6 +991,7 @@ export async function uploadAttachment(
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/attachments/upload`, {
       method: "POST",
+      headers: identityHeaders(),
       body: formData,
     });
     if (!res.ok) {

@@ -182,7 +182,7 @@ export default function SettingsScreen() {
     connectedLabel: "Connected",
     neverConnectedLabel: "Not connected",
   });
-  const { consents, pending } = useConsents();
+  const { consents, pending, lastCheckedAt, error: consentError, isOffline: consentOffline } = useConsents();
 
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [serverConfigOpen, setServerConfigOpen] = useState(false);
@@ -192,7 +192,13 @@ export default function SettingsScreen() {
 
   const activeDoctors = consents.length - pending.length;
   const doctorAccessDetail =
-    pending.length > 0
+    lastCheckedAt === null
+      ? consentError
+        ? consentOffline
+          ? "Unavailable offline"
+          : "Can't check right now"
+        : "Checking…"
+      : pending.length > 0
       ? `${pending.length} new request${pending.length > 1 ? "s" : ""}`
       : activeDoctors > 0
       ? `${activeDoctors} doctor${activeDoctors > 1 ? "s" : ""} can view your records`
@@ -224,24 +230,34 @@ export default function SettingsScreen() {
         })),
       };
       const json = JSON.stringify(record, null, 2);
+      const safeName = (patient.fullName || "patient").replace(/[^a-z0-9]+/gi, "_");
+      const baseName = `health-record-${safeName}-${exportedAt.slice(0, 10)}`;
+      const doneMessage = `${encounters.length} record${encounters.length === 1 ? "" : "s"} exported.`;
+      if (Platform.OS === "android") {
+        // Save a real .json file into a folder the user picks (no expo-sharing installed).
+        const SAF = FileSystem.StorageAccessFramework;
+        const perm = await SAF.requestDirectoryPermissionsAsync();
+        if (!perm.granted) return;
+        const fileUri = await SAF.createFileAsync(perm.directoryUri, baseName, "application/json");
+        await FileSystem.writeAsStringAsync(fileUri, json, {
+          encoding: FileSystem.EncodingType.UTF8,
+        });
+        Alert.alert("Health record saved", `${doneMessage}
+Saved as ${baseName}.json in the folder you chose.`);
+        return;
+      }
       const dir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory;
       if (!dir) throw new Error("No writable storage available on this device.");
-      const safeName = (patient.fullName || "patient").replace(/[^a-z0-9]+/gi, "_");
-      const fileUri = `${dir}SehatKosh_${safeName}_${exportedAt.slice(0, 10)}.json`;
+      const fileUri = `${dir}${baseName}.json`;
       await FileSystem.writeAsStringAsync(fileUri, json, {
         encoding: FileSystem.EncodingType.UTF8,
       });
       const result = await Share.share(
-        Platform.OS === "ios"
-          ? { url: fileUri, title: "SehatKosh Health Record" }
-          : { message: json, title: "SehatKosh Health Record" },
+        { url: fileUri, title: "SehatKosh Health Record" },
         { dialogTitle: "Share health record", subject: "SehatKosh Health Record" }
       );
       if (result.action !== Share.dismissedAction) {
-        Alert.alert(
-          "Health record ready",
-          `${encounters.length} record${encounters.length === 1 ? "" : "s"} exported.\nSaved to: ${fileUri}`
-        );
+        Alert.alert("Health record ready", doneMessage);
       }
     } catch (err) {
       Alert.alert(

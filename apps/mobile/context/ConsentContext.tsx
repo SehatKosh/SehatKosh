@@ -91,6 +91,7 @@ type ConsentContextValue = {
   /** null when last poll succeeded. */
   error: string | null;
   isOffline: boolean;
+  /** Set only after a successful fetch for the current profile; null while loading or after a failed fetch. */
   lastCheckedAt: string | null;
 };
 
@@ -193,6 +194,8 @@ export function ConsentProvider({ children }: { children: React.ReactNode }) {
       setIsOffline(false);
       setLastCheckedAt(new Date().toISOString());
     } catch (err: unknown) {
+      if (pidRef.current !== pid) return;
+      setLastCheckedAt(null);
       setIsOffline(isOfflineError(err));
       setError((err as Error)?.message || "Could not load consent requests");
     } finally {
@@ -203,6 +206,7 @@ export function ConsentProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setConsents([]);
     setError(null);
+    setLastCheckedAt(null);
     if (!patientId) return;
     refresh();
     const t = setInterval(refresh, POLL_MS);

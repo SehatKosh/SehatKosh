@@ -441,10 +441,8 @@ export function mapEncounterToClinicalEncounter(
   return {
     id: enc.id,
     doctor: enc.physician_name || "Self-Logged / Attending Physician",
-    specialty:
-      enc.source_type === "PATIENT_MOBILE_OCR"
-        ? "OCR Digitized"
-        : "General Practice",
+    // No invented specialty: blank hides the badge (records.tsx specialtyBadgeLabel).
+    specialty: enc.source_type === "PATIENT_MOBILE_OCR" ? "OCR Digitized" : "",
     facility: enc.facility_name || "SehatKosh Mobile Intake",
     date: formatReadableDate(enc.encounter_date),
     dateISO: enc.encounter_date,

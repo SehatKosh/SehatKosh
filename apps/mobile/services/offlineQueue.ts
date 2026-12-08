@@ -24,6 +24,7 @@ import {
 import { convertPdfToJpegPages } from "./pdfToImages";
 import {
   checkScribeHealth,
+  isAbortError,
   recognizeImageWithScribe,
   ScribeOcrError,
 } from "./scribeOcr";
@@ -162,12 +163,36 @@ export async function clearSyncedItems(): Promise<void> {
   await saveOfflineQueue(pending);
 }
 
+/** Live (in-memory only) OCR progress text per syncing item; never persisted. */
+type SyncProgressListener = (itemId: string, text: string | null) => void;
+const syncProgressListeners = new Set<SyncProgressListener>();
+
+export function subscribeSyncProgress(listener: SyncProgressListener): () => void {
+  syncProgressListeners.add(listener);
+  return () => {
+    syncProgressListeners.delete(listener);
+  };
+}
+
+function emitSyncProgress(itemId: string, text: string | null) {
+  syncProgressListeners.forEach((l) => l(itemId, text));
+}
+
 /**
  * Synchronize a single queued item through Scribe OCR -> Structurer -> PostgreSQL + S3.
  */
 export async function syncOfflineItem(
   item: OfflineScanItem
 ): Promise<{ success: boolean; data?: unknown; error?: string }> {
+  // Abort the scan job (server DELETE) if the app goes to the background.
+  const controller = new AbortController();
+  const appSub = AppState.addEventListener("change", (s) => {
+    if (s === "background") controller.abort();
+  });
+  const ocrOpts = {
+    signal: controller.signal,
+    onProgress: (text: string) => emitSyncProgress(item.id, text),
+  };
   try {
     const currentQueue = await getOfflineQueue();
     await saveOfflineQueue(
@@ -190,8 +215,8 @@ export async function syncOfflineItem(
       if (pdfPages.rasterized && pdfPages.pageUris.length > 0) {
         const pageTexts: string[] = [];
         for (let i = 0; i < pdfPages.pageUris.length; i++) {
-          const ocr = await recognizeImageWithScribe(pdfPages.pageUris[i]);
-          requestIds.push(ocr.requestId);
+          const ocr = await recognizeImageWithScribe(pdfPages.pageUris[i], ocrOpts);
+          if (ocr.requestId) requestIds.push(ocr.requestId);
           pageTexts.push(`--- Page ${i + 1} ---\n${ocr.text}`);
         }
         rawText = pageTexts.join("\n\n");
@@ -202,8 +227,8 @@ export async function syncOfflineItem(
             : "PDF medical report uploaded from offline queue (rasterization pending).";
       }
     } else {
-      const ocr = await recognizeImageWithScribe(item.localUri);
-      requestIds.push(ocr.requestId);
+      const ocr = await recognizeImageWithScribe(item.localUri, ocrOpts);
+      if (ocr.requestId) requestIds.push(ocr.requestId);
       rawText = ocr.text;
     }
 
@@ -292,6 +317,18 @@ export async function syncOfflineItem(
 
     return { success: true, data: savedEncounter };
   } catch (err: unknown) {
+    if (isAbortError(err) || controller.signal.aborted) {
+      // Cancelled/backgrounded: not a failure. Stays queued for the next auto-retry.
+      const q = await getOfflineQueue();
+      await saveOfflineQueue(
+        q.map((x) =>
+          x.id === item.id && x.status === "SYNCING"
+            ? { ...x, status: item.status === "FAILED" ? ("FAILED" as const) : ("PENDING_OCR_SYNC" as const) }
+            : x
+        )
+      );
+      return { success: false, error: "cancelled" };
+    }
     const message =
       err instanceof ScribeOcrError || err instanceof Error
         ? err.message
@@ -313,6 +350,9 @@ export async function syncOfflineItem(
     );
 
     return { success: false, error: message };
+  } finally {
+    appSub.remove();
+    emitSyncProgress(item.id, null);
   }
 }
 
@@ -365,6 +405,7 @@ async function runSyncAllPendingItems(auto: boolean): Promise<{
   for (const item of pending) {
     const res = await syncOfflineItem(item);
     if (res.success) syncedCount++;
+    else if (res.error === "cancelled") break; // backgrounded: resume on next auto-retry
   }
 
   return { total: pending.length, synced: syncedCount };

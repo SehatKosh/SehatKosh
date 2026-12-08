@@ -30,6 +30,7 @@ import { enqueueOfflineDocument } from "../../services/offlineQueue";
 import { convertPdfToJpegPages } from "../../services/pdfToImages";
 import {
   checkScribeHealth,
+  isAbortError,
   recognizeImageWithScribe,
   ScribeHealthResult,
   ScribeOcrError,
@@ -68,6 +69,11 @@ export default function ScanDocumentScreen() {
   useEffect(() => {
     probeScribe();
   }, [probeScribe]);
+
+  // One AbortController per scan; aborting cancels the server job (DELETE).
+  const scanAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => scanAbortRef.current?.abort(), []);
+  const cancelScan = () => scanAbortRef.current?.abort();
 
   const queueOfflineAndNavigate = async (
     uri: string,
@@ -139,6 +145,10 @@ export default function ScanDocumentScreen() {
       return;
     }
 
+    scanAbortRef.current?.abort();
+    const scanAbort = new AbortController();
+    scanAbortRef.current = scanAbort;
+
     try {
       setProgressStage("ocr");
       let pageUris: string[] = [params.originalUri];
@@ -190,8 +200,15 @@ export default function ScanDocumentScreen() {
           );
         }
 
-        const ocr = await recognizeImageWithScribe(pageUris[i]);
-        requestIds.push(ocr.requestId);
+        const pagePrefix =
+          pageUris.length > 1 ? `Page ${i + 1} of ${pageUris.length} — ` : "";
+        const ocr = await recognizeImageWithScribe(pageUris[i], {
+          signal: scanAbort.signal,
+          onProgress: (text) => {
+            if (!scanAbort.signal.aborted) setProgressText(pagePrefix + text);
+          },
+        });
+        if (ocr.requestId) requestIds.push(ocr.requestId);
         if (ocr.truncated) anyTruncated = true;
         pageTexts.push(
           pageUris.length > 1 ? `--- Page ${i + 1} ---\n${ocr.text}` : ocr.text
@@ -203,6 +220,7 @@ export default function ScanDocumentScreen() {
       setProgressStage("structuring");
       setProgressText("Organizing your record...");
       const structured = await structureScribeText(stitchedText);
+      if (scanAbort.signal.aborted) return;
 
       setProgressStage("done");
       setProgressText("Ready for verification");
@@ -228,6 +246,12 @@ export default function ScanDocumentScreen() {
         },
       });
     } catch (err: unknown) {
+      if (isAbortError(err) || scanAbort.signal.aborted) {
+        // User cancelled or left the screen: nothing to queue or report.
+        setProgressStage(null);
+        setIsCapturing(false);
+        return;
+      }
       setProgressStage(null);
       setIsCapturing(false);
 
@@ -441,6 +465,14 @@ export default function ScanDocumentScreen() {
             <Text className="mt-5 text-center text-base font-medium text-white">
               {progressText}
             </Text>
+            {progressStage === "ocr" && (
+              <TouchableOpacity
+                onPress={cancelScan}
+                className="mt-5 rounded-full border border-slate-600 px-6 py-2"
+              >
+                <Text className="text-sm font-medium text-slate-200">Cancel</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       )}

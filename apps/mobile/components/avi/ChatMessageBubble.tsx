@@ -156,8 +156,9 @@ export function ChatMessageBubble({
   }
 
   // ── 3. Avi Response (Borderless Minimalist Typography + Collapsible Thinking)
-  const parsed = parseAviResponse(message.content);
-  const displayAnswer = parsed.answer || (parsed.isThinking ? "" : message.content);
+  // Sanitized on every render, so streaming never flashes hidden model text.
+  const parsed = parseAviResponse(message.content, { streaming: !!message.isStreaming });
+  const displayAnswer = parsed.answer;
 
   return (
     <View style={styles.assistantContainer}>

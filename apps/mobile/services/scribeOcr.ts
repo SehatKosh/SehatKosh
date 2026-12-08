@@ -217,7 +217,7 @@ export async function checkScribeHealth(
     return {
       ready: false,
       warmingUp: false,
-      message: "OCR service offline — check campus Wi-Fi or Tailscale",
+      message: "OCR service offline (scanner not reachable)",
       latencyMs: Date.now() - start,
     };
   }

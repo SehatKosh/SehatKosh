@@ -95,18 +95,21 @@ export function unlistedAllergyNotes(message: string, savedAllergies: string[]):
 export function buildGroundedPrompt(
   userPrompt: string,
   includeHealthProfile: boolean,
-  profileOverride?: Partial<PatientHealthProfile>
+  profileOverride?: Partial<PatientHealthProfile>,
+  /** Output of buildConversationHistory(); text only, placed before the new question. */
+  conversationHistory = ""
 ): string {
   // No mock fallback: fields the caller does not provide are omitted from the context.
   const profile: Partial<PatientHealthProfile> = { ...profileOverride };
 
   const cleanPrompt = userPrompt.trim();
+  const historySection = conversationHistory.trim() ? `${conversationHistory.trim()}\n\n` : "";
 
   if (!includeHealthProfile) {
     const fallbackQuery =
       cleanPrompt ||
       "Please inspect the attached prescription, diagnostic report, or lab test and explain medications, dosages, and precautionary notes.";
-    return `${AVI_SYSTEM_PROMPT}\n\nPatient Question:\n${fallbackQuery}`;
+    return `${AVI_SYSTEM_PROMPT}\n\n${historySection}Patient Question:\n${fallbackQuery}`;
   }
 
   const profileSummaryLines: string[] = [];
@@ -170,6 +173,7 @@ export function buildGroundedPrompt(
   return (
     `${AVI_SYSTEM_PROMPT}\n\n` +
     `[CONTEXT — DO NOT ECHO]\n${profileSummaryLines.join("\n")}\n[/CONTEXT]\n\n` +
+    historySection +
     `User: ${querySection}\n` +
     // Repeated next to the question: small models follow it there, not only in the context block.
     (allergyNotes.length
@@ -237,12 +241,15 @@ export interface ParsedAviResponse {
  * model reasoning (<thought>...</thought> or <thinking>...</thinking>)
  * from the final patient-facing answer for collapsible Gemini/Claude-style UI.
  */
-export function parseAviResponse(rawText: string): ParsedAviResponse {
+export function parseAviResponse(
+  rawText: string,
+  opts: { streaming?: boolean } = {}
+): ParsedAviResponse {
   if (!rawText) {
     return { thinking: "", answer: "", isThinking: false };
   }
 
-  let text = rawText;
+  let text = sanitizeAviOutput(rawText, opts);
 
   // 1. Strip leaked [CONTEXT] ... [/CONTEXT] or echoed system prompt blocks
   text = text.replace(/\[CONTEXT[^\]]*\][\s\S]*?\[\/CONTEXT\]/gi, "");
@@ -284,9 +291,135 @@ export function parseAviResponse(rawText: string): ParsedAviResponse {
     answer = answer.slice(0, openMatch.index);
   }
 
+  answer = answer.trim();
+  if (!answer && !isThinking && !opts.streaming) answer = AVI_EMPTY_FALLBACK;
+
   return {
     thinking: thoughtParts.join("\n\n").trim(),
-    answer: answer.trim(),
+    answer,
     isThinking,
   };
+}
+
+// ─── Output sanitizer (raw model channels / tags) ───────────────────────────
+
+export const AVI_EMPTY_FALLBACK = "I couldn't answer that, please try again.";
+
+const THOUGHT_OPEN = "<unused94>";
+const THOUGHT_CLOSE = "<unused95>";
+const CHECKLIST_LINE_RE = /^[ \t]*(?:[#>*_ \t]*)(?:Constraint Checklist|Confidence Score|Self-?check|Checklist)\b/im;
+const META_LINE_RE = /^[ \t]*(?:[*_]*Confidence(?: Score)?[*_]*\s*:.*|N\/A\s*\(.*\)[ \t]*)$/gim;
+
+/**
+ * Removes model-internal output (thought channel, special tokens, wrapper tags,
+ * self-check tails) from Avi text. Pure; call on the accumulated buffer on every
+ * streaming render and once on the final text.
+ */
+export function sanitizeAviOutput(text: string, opts: { streaming?: boolean } = {}): string {
+  if (!text || !text.trim()) return "";
+  const streaming = !!opts.streaming;
+  let out = text;
+
+  // 1. Thought channel: closed blocks, then an unclosed one (hidden while streaming,
+  //    dropped at the end — text before it is kept either way).
+  while (true) {
+    const start = out.indexOf(THOUGHT_OPEN);
+    if (start === -1) break;
+    const end = out.indexOf(THOUGHT_CLOSE, start + THOUGHT_OPEN.length);
+    if (end === -1) {
+      out = out.slice(0, start);
+      break;
+    }
+    out = out.slice(0, start) + out.slice(end + THOUGHT_CLOSE.length);
+  }
+
+  // 2. Remaining special tokens.
+  out = out.replace(/<unused\d+>/g, "");
+  out = out.replace(/<start_of_turn>(?:model|user)?/g, "");
+  out = out.replace(/<(?:end_of_turn|eos|bos)>/g, "");
+
+  // 3. Wrapper tags (keep inner text).
+  out = out.replace(/\[\/?Response\]/gi, "").replace(/<\/?response>/gi, "");
+
+  // 4. While streaming, hide a half-received tag at the tail ("<unus", "[/Resp").
+  if (streaming) {
+    out = out.replace(/<[\w\/]{0,20}$/, "").replace(/\[\/?[A-Za-z]{0,9}$/, "");
+  }
+
+  // 5. Explicit leading "Thought:"/"Thinking:" block: drop through the first blank line
+  //    that is followed by a non-list paragraph (the real answer).
+  const label = out.match(/^\s*(?:\*\*)?(?:Thought|Thinking)(?:\*\*)?\s*:/i);
+  if (label) {
+    const rest = out.slice(label[0].length);
+    const re = /\n[ \t]*\n(?=[ \t]*(?!\d+[.)]\s|[-*•]\s)\S)/g;
+    const m = re.exec(rest);
+    out = m ? rest.slice(m.index + m[0].length) : "";
+  }
+
+  // 6. Self-check tail and stray meta lines.
+  const tail = out.match(CHECKLIST_LINE_RE);
+  if (tail && tail.index !== undefined) out = out.slice(0, tail.index);
+  out = out.replace(META_LINE_RE, "");
+
+  // 7. Whitespace.
+  out = out.replace(/\n{3,}/g, "\n\n").trim();
+
+  if (!out && !streaming) return AVI_EMPTY_FALLBACK;
+  return out;
+}
+
+// ─── Conversation history (short follow-ups) ─────────────────────────────────
+
+export interface HistoryMessage {
+  role: string; // "user" | "assistant" | "error"
+  content: string;
+  isStreaming?: boolean;
+}
+
+export const HISTORY_MAX_MESSAGES = 6;
+export const HISTORY_MAX_PER_ROLE = 3;
+export const HISTORY_MAX_CHARS_PER_MSG = 350;
+export const HISTORY_BUDGET_CHARS = 1800;
+export const HISTORY_INSTRUCTION =
+  "Use the conversation so far to understand short follow-ups like 'can I take it?'. Answer only the latest question. Do not repeat earlier answers or greetings.";
+
+function truncateForHistory(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > HISTORY_MAX_CHARS_PER_MSG
+    ? flat.slice(0, HISTORY_MAX_CHARS_PER_MSG - 1).trimEnd() + "…"
+    : flat;
+}
+
+/**
+ * Builds a compact "Conversation so far" block from the current conversation
+ * (messages oldest first). Text only; returns "" when there is no usable history.
+ */
+export function buildConversationHistory(messages: HistoryMessage[], newUserText: string): string {
+  const usable: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const m of messages) {
+    if (m.isStreaming) continue;
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    const raw = m.role === "assistant" ? sanitizeAviOutput(m.content || "") : (m.content || "").trim();
+    if (!raw || raw === AVI_EMPTY_FALLBACK) continue;
+    usable.push({ role: m.role, text: truncateForHistory(raw) });
+  }
+
+  // Never repeat the question being asked now (e.g. a retry already shown on screen).
+  const newest = truncateForHistory(newUserText || "");
+  const last = usable[usable.length - 1];
+  if (last && last.role === "user" && last.text === newest) usable.pop();
+
+  const picked: typeof usable = [];
+  const counts = { user: 0, assistant: 0 };
+  for (let i = usable.length - 1; i >= 0 && picked.length < HISTORY_MAX_MESSAGES; i--) {
+    const m = usable[i];
+    if (counts[m.role] >= HISTORY_MAX_PER_ROLE) continue;
+    counts[m.role] += 1;
+    picked.unshift(m);
+  }
+
+  let lines = picked.map((m) => `${m.role === "user" ? "User" : "Avi"}: ${m.text}`);
+  while (lines.length && lines.join("\n").length > HISTORY_BUDGET_CHARS) lines = lines.slice(1);
+  if (!lines.length) return "";
+  return `${HISTORY_INSTRUCTION}\nConversation so far:\n${lines.join("\n")}`;
 }

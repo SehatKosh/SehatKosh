@@ -11,6 +11,7 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { NetInfoState } from "@react-native-community/netinfo";
+import { AppState } from "react-native";
 import {
   DEFAULT_PATIENT_ID,
   saveEncounter,
@@ -326,25 +327,39 @@ export function isOfflineSyncInFlight(): boolean {
  * Synchronize all pending items in the offline queue.
  * Concurrent callers share the in-flight run instead of starting a duplicate.
  */
-export function syncAllPendingItems(): Promise<{
+export function syncAllPendingItems(opts: { auto?: boolean } = {}): Promise<{
   total: number;
   synced: number;
 }> {
   if (inFlightSync) return inFlightSync;
-  inFlightSync = runSyncAllPendingItems().finally(() => {
+  inFlightSync = runSyncAllPendingItems(!!opts.auto).finally(() => {
     inFlightSync = null;
   });
   return inFlightSync;
 }
 
-async function runSyncAllPendingItems(): Promise<{
+/** Automatic retries stop after this many failed attempts; the user can still tap Sync. */
+export const MAX_AUTO_ATTEMPTS = 3;
+
+async function runSyncAllPendingItems(auto: boolean): Promise<{
   total: number;
   synced: number;
 }> {
   const queue = await getOfflineQueue();
+  // A "SYNCING" item seen here is stale (app killed mid-sync): only one run happens at a time.
   const pending = queue.filter(
-    (item) => item.status === "PENDING_OCR_SYNC" || item.status === "FAILED"
+    (item) =>
+      (item.status === "PENDING_OCR_SYNC" || item.status === "FAILED" || item.status === "SYNCING") &&
+      !(auto && (item.attempts || 0) >= MAX_AUTO_ATTEMPTS)
   );
+  if (pending.length === 0) return { total: 0, synced: 0 };
+
+  // Automatic runs only re-run OCR when the scanner is reachable; otherwise wait quietly
+  // (no attempt is counted, no error is written).
+  if (auto) {
+    const scanner = await checkScribeHealth().catch(() => null);
+    if (!scanner?.ready) return { total: pending.length, synced: 0 };
+  }
 
   let syncedCount = 0;
   for (const item of pending) {
@@ -355,29 +370,56 @@ async function runSyncAllPendingItems(): Promise<{
   return { total: pending.length, synced: syncedCount };
 }
 
+const AUTO_SYNC_DEBOUNCE_MS = 5000;
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+const autoSyncWaiters: Array<{
+  done?: (synced: number) => void;
+  start?: () => void;
+}> = [];
+
+/**
+ * Debounced (5 s) automatic retry. Triggers (screen focus, app foreground, server
+ * reconnect, network online) collapse into one run; never overlaps a running sync.
+ */
+export function requestAutoSync(
+  onDone?: (syncedCount: number) => void,
+  onStart?: () => void
+): void {
+  if (onDone || onStart) autoSyncWaiters.push({ done: onDone, start: onStart });
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    const waiters = autoSyncWaiters.splice(0);
+    waiters.forEach((w) => w.start?.());
+    syncAllPendingItems({ auto: true })
+      .then((res) => waiters.forEach((w) => w.done?.(res.synced)))
+      .catch((err) => {
+        console.warn("[offlineQueue] auto-sync failed:", err);
+        waiters.forEach((w) => w.done?.(0));
+      });
+  }, AUTO_SYNC_DEBOUNCE_MS);
+}
+
 /**
  * Initialize automatic background synchronization listener.
- * Listens for NetInfo connectivity transitions and triggers sync when connected.
+ * Listens for NetInfo connectivity transitions and app foreground.
  */
 export function startAutoSyncListener(
   onSyncComplete?: (syncedCount: number) => void
 ): () => void {
+  const trigger = () => requestAutoSync(onSyncComplete);
   const unsubscribe = NetInfo.addEventListener((state: NetInfoState) => {
     const isOnline = Boolean(
       state.isConnected && state.isInternetReachable !== false
     );
-
-    if (isOnline) {
-      console.log(
-        "[offlineQueue] Network online detected. Triggering auto-sync..."
-      );
-      syncAllPendingItems().then((res) => {
-        if (res.synced > 0 && onSyncComplete) {
-          onSyncComplete(res.synced);
-        }
-      });
-    }
+    if (isOnline) trigger();
+  });
+  const appSub = AppState.addEventListener("change", (s) => {
+    if (s === "active") trigger();
   });
 
-  return unsubscribe;
+  return () => {
+    unsubscribe();
+    appSub.remove();
+  };
 }

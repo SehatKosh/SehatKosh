@@ -26,7 +26,9 @@ import {
   streamAviChat,
 } from "../../services/aviClient";
 import {
+  buildConversationHistory,
   buildGroundedPrompt,
+  sanitizeAviOutput,
   validatePrompt,
 } from "../../services/promptGuard";
 import { useTheme } from "../../context/ThemeContext";
@@ -71,6 +73,9 @@ export default function ChatScreen() {
   const [input, setInput] = useState(initialQuery || "");
   const inputRef = useRef(initialQuery || "");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Latest messages for handleSend (newest first, as rendered); used for follow-up history.
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = messages;
   const [selectedImage, setSelectedImage] = useState<PreparedImage | null>(null);
 
   // ── Local Multi-Conversation Sessions (AsyncStorage) ──────────────────────
@@ -337,6 +342,13 @@ export default function ChatScreen() {
       setSelectedImage(null);
       Keyboard.dismiss();
 
+      // Text-only history of the CURRENT conversation (oldest first), captured before
+      // the new message is added. New chat => messages are [] => no history.
+      const conversationHistory = buildConversationHistory(
+        [...messagesRef.current].reverse(),
+        userText
+      );
+
       setMessages((prev) => [userMessage, ...prev]);
 
       // Ground prompt in synchronized patient profile, real OCR encounters, and live telemetry
@@ -377,7 +389,7 @@ export default function ChatScreen() {
             avgSleepHours: sevenDayBaseline.avgSleepHours,
           },
         },
-      });
+      }, conversationHistory);
 
       setIsStreaming(true);
       const startTime = Date.now();
@@ -441,6 +453,7 @@ export default function ChatScreen() {
             msg.id === assistantMsgId
               ? {
                   ...msg,
+                  content: sanitizeAviOutput(msg.content, { streaming: false }),
                   isStreaming: false,
                   latencyMs: Date.now() - startTime,
                 }

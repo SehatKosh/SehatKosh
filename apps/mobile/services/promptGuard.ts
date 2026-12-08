@@ -92,24 +92,30 @@ export function unlistedAllergyNotes(message: string, savedAllergies: string[]):
  * Formats System Prompt B and grounds the query in the patient's verified
  * health record, real OCR encounters, and live wearable telemetry.
  */
-export function buildGroundedPrompt(
+interface GroundedParts {
+  /** Context block (may be ""). */
+  context: string;
+  /** Deterministic R-9 allergy notes for the NEW user message. */
+  allergyNotes: string[];
+  /** The question text to send (raw question, or a fallback when empty). */
+  query: string;
+}
+
+function buildGroundedParts(
   userPrompt: string,
   includeHealthProfile: boolean,
-  profileOverride?: Partial<PatientHealthProfile>,
-  /** Output of buildConversationHistory(); text only, placed before the new question. */
-  conversationHistory = ""
-): string {
+  profileOverride?: Partial<PatientHealthProfile>
+): GroundedParts {
   // No mock fallback: fields the caller does not provide are omitted from the context.
   const profile: Partial<PatientHealthProfile> = { ...profileOverride };
 
   const cleanPrompt = userPrompt.trim();
-  const historySection = conversationHistory.trim() ? `${conversationHistory.trim()}\n\n` : "";
 
   if (!includeHealthProfile) {
     const fallbackQuery =
       cleanPrompt ||
       "Please inspect the attached prescription, diagnostic report, or lab test and explain medications, dosages, and precautionary notes.";
-    return `${AVI_SYSTEM_PROMPT}\n\n${historySection}Patient Question:\n${fallbackQuery}`;
+    return { context: "", allergyNotes: [], query: fallbackQuery };
   }
 
   const profileSummaryLines: string[] = [];
@@ -170,17 +176,117 @@ export function buildGroundedPrompt(
     ? cleanPrompt
     : "Please review and explain the attached prescription or clinical report in light of my verified health record.";
 
+  return {
+    context: `[CONTEXT — DO NOT ECHO]\n${profileSummaryLines.join("\n")}\n[/CONTEXT]`,
+    allergyNotes,
+    query: querySection,
+  };
+}
+
+function allergyNoteLine(notes: string[]): string {
+  return notes.length
+    ? `[Note: ${notes.join(" ")} Say so, and answer about the allergy the user named, not a saved one.]`
+    : "";
+}
+
+/**
+ * Single-string prompt (system + context + current question only, never history).
+ * Used for image turns, which the Avi server accepts only as multipart `prompt` + `file`.
+ */
+export function buildGroundedPrompt(
+  userPrompt: string,
+  includeHealthProfile: boolean,
+  profileOverride?: Partial<PatientHealthProfile>
+): string {
+  const { context, allergyNotes, query } = buildGroundedParts(userPrompt, includeHealthProfile, profileOverride);
+  if (!context) return `${AVI_SYSTEM_PROMPT}\n\nPatient Question:\n${query}`;
+  const note = allergyNoteLine(allergyNotes);
   return (
-    `${AVI_SYSTEM_PROMPT}\n\n` +
-    `[CONTEXT — DO NOT ECHO]\n${profileSummaryLines.join("\n")}\n[/CONTEXT]\n\n` +
-    historySection +
-    `User: ${querySection}\n` +
+    `${AVI_SYSTEM_PROMPT}\n\n${context}\n\n` +
+    `User: ${query}\n` +
     // Repeated next to the question: small models follow it there, not only in the context block.
-    (allergyNotes.length
-      ? `[Note: ${allergyNotes.join(" ")} Say so, and answer about the allergy the user named, not a saved one.]\n`
-      : "") +
+    (note ? `${note}\n` : "") +
     `Assistant:`
   );
+}
+
+/** System message for role-based requests: base prompt, profile context, follow-up rule, R-9 note. */
+export function buildGroundedSystemPrompt(
+  userPrompt: string,
+  includeHealthProfile: boolean,
+  profileOverride?: Partial<PatientHealthProfile>
+): string {
+  const { context, allergyNotes } = buildGroundedParts(userPrompt, includeHealthProfile, profileOverride);
+  return [AVI_SYSTEM_PROMPT, context, HISTORY_INSTRUCTION, allergyNoteLine(allergyNotes)]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** Patient object sent with every Avi request. The server owns the safety prompt. */
+export interface AviPatient {
+  name?: string;
+  age?: number;
+  gender?: string;
+  allergies: string[];
+  conditions?: string[];
+  medications?: string[];
+}
+
+export type AviRequest =
+  | { kind: "messages"; messages: ChatTurn[]; patient: AviPatient; allergyNotes: string[] }
+  | { kind: "multipart"; prompt: string; patient: AviPatient; allergyNotes: string[] };
+
+const cleanList = (xs?: string[]) => (xs ?? []).map((x) => (x ?? "").trim()).filter(Boolean);
+
+/** Builds the patient object from held profile data; empty fields are omitted (allergies always present). */
+export function buildAviPatient(profile?: Partial<PatientHealthProfile>): AviPatient {
+  const p = profile ?? {};
+  const out: AviPatient = { allergies: cleanList(p.allergies) };
+  if (p.name?.trim()) out.name = p.name.trim();
+  if (typeof p.age === "number" && p.age > 0) out.age = p.age;
+  if (p.gender?.trim()) out.gender = p.gender.trim();
+  const conditions = cleanList(p.chronicConditions);
+  if (conditions.length) out.conditions = conditions;
+  const medications = cleanList(p.activeMedications);
+  if (medications.length) out.medications = medications;
+  return out;
+}
+
+/**
+ * Builds the Avi request. No system message or base prompt: the server owns the safety prompt.
+ * Text turns: JSON `messages` (sanitized prior turns + the raw new question last) + `patient`.
+ * Image turns: multipart `prompt` = current question only + `patient`; no history.
+ * R-9 allergy notes are still computed client-side from the new message and current profile.
+ */
+export function buildAviRequest(opts: {
+  userText: string;
+  includeHealthProfile: boolean;
+  profile?: Partial<PatientHealthProfile>;
+  history: ChatTurn[];
+  hasImage: boolean;
+}): AviRequest {
+  const patient = buildAviPatient(opts.includeHealthProfile ? opts.profile : undefined);
+  const allergyNotes = opts.includeHealthProfile
+    ? unlistedAllergyNotes(opts.userText.trim(), opts.profile?.allergies ?? [])
+    : [];
+  const question = opts.userText.trim();
+  if (opts.hasImage) {
+    return { kind: "multipart", prompt: question, patient, allergyNotes };
+  }
+  return {
+    kind: "messages",
+    messages: [
+      ...opts.history.filter((t) => t.role === "user" || t.role === "assistant"),
+      { role: "user", content: question },
+    ],
+    patient,
+    allergyNotes,
+  };
 }
 
 const RECORD_FIELD_RE =
@@ -381,7 +487,7 @@ export const HISTORY_MAX_PER_ROLE = 3;
 export const HISTORY_MAX_CHARS_PER_MSG = 350;
 export const HISTORY_BUDGET_CHARS = 1800;
 export const HISTORY_INSTRUCTION =
-  "Use the conversation so far to understand short follow-ups like 'can I take it?'. Answer only the latest question. Do not repeat earlier answers or greetings.";
+  "Use the conversation so far to understand short follow-ups. Answer only the latest question. Do not repeat earlier answers or greetings.";
 
 function truncateForHistory(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -391,10 +497,10 @@ function truncateForHistory(text: string): string {
 }
 
 /**
- * Builds a compact "Conversation so far" block from the current conversation
- * (messages oldest first). Text only; returns "" when there is no usable history.
+ * Picks recent role-tagged turns from the current conversation (messages oldest first).
+ * Text only, sanitized; returns [] when there is no usable history.
  */
-export function buildConversationHistory(messages: HistoryMessage[], newUserText: string): string {
+export function buildConversationHistory(messages: HistoryMessage[], newUserText: string): ChatTurn[] {
   const usable: Array<{ role: "user" | "assistant"; text: string }> = [];
   for (const m of messages) {
     if (m.isStreaming) continue;
@@ -418,8 +524,9 @@ export function buildConversationHistory(messages: HistoryMessage[], newUserText
     picked.unshift(m);
   }
 
-  let lines = picked.map((m) => `${m.role === "user" ? "User" : "Avi"}: ${m.text}`);
-  while (lines.length && lines.join("\n").length > HISTORY_BUDGET_CHARS) lines = lines.slice(1);
-  if (!lines.length) return "";
-  return `${HISTORY_INSTRUCTION}\nConversation so far:\n${lines.join("\n")}`;
+  // Drop oldest first until the total fits the budget.
+  let turns: ChatTurn[] = picked.map((m) => ({ role: m.role, content: m.text }));
+  const total = (t: ChatTurn[]) => t.reduce((n, m) => n + m.content.length, 0);
+  while (turns.length && total(turns) > HISTORY_BUDGET_CHARS) turns = turns.slice(1);
+  return turns;
 }

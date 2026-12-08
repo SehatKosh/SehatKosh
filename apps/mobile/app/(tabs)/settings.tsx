@@ -2,6 +2,7 @@ import {
   Activity,
   ChevronRight,
   Download,
+  Fingerprint,
   Info,
   LogOut,
   Monitor,
@@ -183,6 +184,7 @@ export default function SettingsScreen() {
   });
   const { consents, pending, lastCheckedAt, error: consentError, isOffline: consentOffline } = useConsents();
 
+  const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [serverConfigOpen, setServerConfigOpen] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -362,6 +364,19 @@ Saved as ${baseName}.json in the folder you chose.`);
             title="Doctor Access"
             detail={doctorAccessDetail}
             onPress={() => router.push("/doctor-approvals")}
+          />
+          <SettingRow
+            icon={<Fingerprint size={19} color={colors.textSecondary} />}
+            title="Lock with fingerprint"
+            detail="Ask for fingerprint when opening the app"
+            control={
+              <Switch
+                value={biometricsEnabled}
+                onValueChange={setBiometricsEnabled}
+                trackColor={{ false: "#64748B", true: "#86EFAC" }}
+                thumbColor={biometricsEnabled ? "#10B981" : "#F1F5F9"}
+              />
+            }
           />
           <SettingRow
             icon={<Download size={19} color={colors.textSecondary} />}

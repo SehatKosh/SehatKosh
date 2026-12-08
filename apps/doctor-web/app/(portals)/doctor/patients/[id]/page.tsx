@@ -143,12 +143,11 @@ export default function DoctorDossierPage({ params }: PageProps) {
       setSoapAssessment(assessObj);
       setSoapPlan(planStr);
       setMedications(
-        selectedEncounter.drugs.map((drug) => ({
-          name: drug,
-          dosage: "500mg",
-          frequency: "1-0-1",
-          duration: "5 days",
-        }))
+        // Show the stored dosage text as-is; never invent dose/frequency/duration.
+        ((selectedEncounter as any).medicationDetails as Array<{ name: string; dosage: string }> | undefined)?.map(
+          (m) => ({ name: m.name, dosage: m.dosage, frequency: "", duration: "" })
+        ) ??
+          selectedEncounter.drugs.map((drug) => ({ name: drug, dosage: "", frequency: "", duration: "" }))
       );
       setOverrideConfirmed(false);
     }

@@ -348,13 +348,18 @@ export function mapEncounterToClinicalEncounter(
           | undefined;
         const dosageText = dosageList?.[0]?.text ?? "";
         const parts = dosageText.split(" — ");
+        // Empty parts are dropped when the text is built, so positions are only
+        // reliable with 3+ parts; otherwise show the stored text as is.
+        const positional = parts.length >= 3;
 
         medications.push({
           name: medName,
           form: "Prescription",
-          strength: parts[0] || "Standard",
-          frequency: parts[1] || "As directed",
-          duration: parts[2] || "As prescribed",
+          strength: positional ? parts[0] : "Standard",
+          frequency: positional ? parts[1] : dosageText || "As directed",
+          duration: positional
+            ? parts.slice(2).join(" — ")
+            : "As prescribed",
         });
       } else if (res.resourceType === "Observation") {
         const code = res.code as Record<string, unknown> | undefined;

@@ -6,8 +6,9 @@
  * All backend calls derive identity headers from here — no hardcoded IDs.
  */
 
+// Empty string = same-origin (requests go through the Next rewrite proxy).
 export const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
+  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 ).replace(/\/+$/, "");
 
 import type { UserRole } from "@sehatkosh/types";

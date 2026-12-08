@@ -7,10 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import log_audit_event, require_active_consent
+from app.core.identity import require_profile
+from app.core.security import find_active_grant, log_audit_event, require_active_consent
 from app.models.consent import ConsentGrant
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.schemas.clinical import AmendmentCreate
 from app.schemas.encounter import EncounterCreate, EncounterRead, EncounterUpdate
 
@@ -27,11 +29,26 @@ async def create_encounter(
     payload: EncounterCreate,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    caller: Profile = Depends(require_profile("patient", "doctor")),
 ) -> EncounterRead:
     """
     Persists a verified clinical encounter with its FHIR bundle.
     Automatically generates an immutable AuditLog entry (action_type="ENCOUNTER_CREATE").
+    Patients may only create their own records; doctors need an active consent.
     """
+    if caller.role == "patient":
+        allowed = caller.id == payload.patient_id
+    else:
+        allowed = await find_active_grant(db, payload.patient_id, caller.id) is not None
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No access to this patient's record",
+        )
+    verification_status = payload.verification_status
+    if caller.role == "patient" and verification_status == "CLINICIAN_VERIFIED":
+        verification_status = "PATIENT_CONFIRMED"
+
     # Verify patient exists or auto-register if missing in dev/test
     patient_res = await db.execute(
         select(PatientProfile).where(PatientProfile.id == payload.patient_id)
@@ -63,7 +80,7 @@ async def create_encounter(
         encounter_class=payload.encounter_class,
         triage_priority=payload.triage_priority,
         source_type=payload.source_type,
-        verification_status=payload.verification_status,
+        verification_status=verification_status,
         status=payload.status,
         vitals_snapshot=payload.vitals_snapshot,
         soap_subjective=payload.soap_subjective,
@@ -83,7 +100,7 @@ async def create_encounter(
     client_ip = request.client.host if request.client else None
     await log_audit_event(
         db=db,
-        actor_id=payload.physician_name or "SYSTEM",
+        actor_id=str(caller.id),
         action_type="ENCOUNTER_CREATE",
         patient_id=str(payload.patient_id),
         ip_address=client_ip,

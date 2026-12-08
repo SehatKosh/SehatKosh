@@ -2,13 +2,15 @@ from datetime import datetime, timezone
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.identity import require_profile
 from app.models.consent import ConsentGrant
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.schemas.queue import QueueItemResponse
 
 router = APIRouter(prefix="/queue", tags=["Doctor Queue"])
@@ -26,7 +28,13 @@ router = APIRouter(prefix="/queue", tags=["Doctor Queue"])
 async def get_active_queue(
     physician_id: UUID = Query(..., description="Physician UUID to query queue for"),
     db: AsyncSession = Depends(get_db),
+    caller: Profile = Depends(require_profile("doctor")),
 ) -> List[QueueItemResponse]:
+    if caller.id != physician_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Physicians may only view their own queue",
+        )
     now = datetime.now(timezone.utc)
 
     stmt = (

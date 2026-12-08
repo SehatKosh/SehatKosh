@@ -86,6 +86,54 @@ export function SoapViewer({ encounter, patient }: SoapViewerProps) {
     );
   }
 
+  // Live backend encounters carry plain-text SOAP fields (not the structured demo shape).
+  if (typeof (soap as any).subjective === "string") {
+    const s = soap as any;
+    const meds = ((encounter as any).medicationDetails || []) as Array<{ name: string; dosage: string }>;
+    const labs = ((encounter as any).labDetails || []) as Array<{ name: string; value: string; range: string }>;
+    const rows: Array<[string, string, string]> = [
+      ["S", "Subjective", s.subjective],
+      ["O", "Objective", s.objective],
+      ["A", "Assessment", s.assessment],
+      ["P", "Plan", s.plan],
+    ];
+    return (
+      <div className="space-y-4">
+        {rows.map(([letter, title, text]) => (
+          <SoapSection key={letter} letter={letter} title={title} color="border-slate-200 bg-slate-50/40 text-slate-900">
+            <p className="text-sm text-foreground leading-relaxed whitespace-pre-wrap break-words">
+              {text || <span className="text-muted-foreground">Not recorded</span>}
+            </p>
+          </SoapSection>
+        ))}
+        {meds.length > 0 && (
+          <SoapSection letter="Rx" title="Medications" color="border-green-200 bg-green-50/40 text-green-900">
+            <ul className="space-y-1 text-sm">
+              {meds.map((m, i) => (
+                <li key={`${m.name}-${i}`}>
+                  <span className="font-semibold">{m.name}</span>
+                  {m.dosage && <span className="text-muted-foreground font-mono"> — {m.dosage}</span>}
+                </li>
+              ))}
+            </ul>
+          </SoapSection>
+        )}
+        {labs.length > 0 && (
+          <SoapSection letter="Lab" title="Lab Results" color="border-violet-200 bg-violet-50/40 text-violet-900">
+            <ul className="space-y-1 text-sm">
+              {labs.map((l, i) => (
+                <li key={`${l.name}-${i}`}>
+                  <span className="font-semibold">{l.name}</span> <span className="font-mono">{l.value}</span>
+                  {l.range && <span className="text-muted-foreground"> (ref {l.range})</span>}
+                </li>
+              ))}
+            </ul>
+          </SoapSection>
+        )}
+      </div>
+    );
+  }
+
   const handleExport = () => {
     exportAsFhirBundle(patient, encounter);
     setExportDone(true);

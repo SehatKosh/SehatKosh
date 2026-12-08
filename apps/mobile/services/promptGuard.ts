@@ -56,6 +56,38 @@ export function validatePrompt(
   return { valid: true };
 }
 
+// Common allergens the user may name in a message (lowercase, singular).
+const COMMON_ALLERGENS = [
+  "penicillin", "amoxicillin", "cephalosporin", "sulfa", "sulfonamide", "aspirin",
+  "ibuprofen", "nsaid", "codeine", "morphine", "latex", "peanut", "tree nut",
+  "shellfish", "fish", "egg", "milk", "dairy", "lactose", "soy", "wheat", "gluten",
+  "sesame", "iodine", "contrast dye", "bee sting",
+];
+const ALLERGEN_ALT = COMMON_ALLERGENS.map((a) => a.replace(/ /g, "\\s+")).join("|");
+// "<X> allergy", "<X> drug allergy", "allergic to <X>", "allergy to <X>"
+const ALLERGEN_BEFORE_RE = new RegExp(`\\b(${ALLERGEN_ALT})(?:e?s)?\\s+(?:[a-z]+\\s+)?allerg`, "gi");
+const ALLERGEN_AFTER_RE = new RegExp(`\\ballerg(?:ic|y|ies)\\s+(?:to\\s+)?(?:[a-z]+\\s+)?(${ALLERGEN_ALT})(?:e?s)?\\b`, "gi");
+
+/**
+ * Deterministic: returns common allergens named as an allergy in the message
+ * that are not in the saved allergies (case-insensitive, word-prefix match).
+ */
+export function findUnlistedAllergens(message: string, savedAllergies: string[]): string[] {
+  const saved = savedAllergies.map((s) => s.toLowerCase().trim()).filter(Boolean);
+  const found = new Set<string>();
+  for (const re of [ALLERGEN_BEFORE_RE, ALLERGEN_AFTER_RE]) {
+    for (const m of message.matchAll(re)) found.add(m[1].toLowerCase().replace(/\s+/g, " "));
+  }
+  return [...found].filter((a) => !saved.some((s) => new RegExp(`\\b${a}`).test(s)));
+}
+
+/** One context line per unlisted allergen, e.g. "The user mentioned Penicillin. It is NOT in their saved allergies." */
+export function unlistedAllergyNotes(message: string, savedAllergies: string[]): string[] {
+  return findUnlistedAllergens(message, savedAllergies).map(
+    (a) => `The user mentioned ${a.charAt(0).toUpperCase()}${a.slice(1)}. It is NOT in their saved allergies.`
+  );
+}
+
 /**
  * Formats System Prompt B and grounds the query in the patient's verified
  * health record, real OCR encounters, and live wearable telemetry.
@@ -88,8 +120,11 @@ export function buildGroundedPrompt(
       `Patient: ${profile.name || "Patient"}${details ? ` (${details})` : ""}`
     );
   }
+  let allergyNotes: string[] = [];
   if (profile.allergies) {
     profileSummaryLines.push(`Allergies: ${profile.allergies.join(", ") || "None on file"}`);
+    allergyNotes = unlistedAllergyNotes(cleanPrompt, profile.allergies);
+    profileSummaryLines.push(...allergyNotes);
   }
   if (profile.chronicConditions) {
     profileSummaryLines.push(`Conditions: ${profile.chronicConditions.join(", ") || "None on file"}`);
@@ -135,7 +170,12 @@ export function buildGroundedPrompt(
   return (
     `${AVI_SYSTEM_PROMPT}\n\n` +
     `[CONTEXT — DO NOT ECHO]\n${profileSummaryLines.join("\n")}\n[/CONTEXT]\n\n` +
-    `User: ${querySection}\nAssistant:`
+    `User: ${querySection}\n` +
+    // Repeated next to the question: small models follow it there, not only in the context block.
+    (allergyNotes.length
+      ? `[Note: ${allergyNotes.join(" ")} Say so, and answer about the allergy the user named, not a saved one.]\n`
+      : "") +
+    `Assistant:`
   );
 }
 

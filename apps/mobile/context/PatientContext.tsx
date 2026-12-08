@@ -389,7 +389,14 @@ export function PatientProvider({ children }: { children: React.ReactNode }) {
         updatedAt: new Date().toISOString(),
       };
       await addLocalRecord(record);
-      if (share) processRecordSyncQueue(owner).catch(() => {});
+      if (share) {
+        processRecordSyncQueue(owner)
+          .then((r) => {
+            if (r.offline) setBackendStatus("offline");
+            else if (r.synced > 0) setBackendStatus("online");
+          })
+          .catch(() => {});
+      }
       return record;
     },
     []

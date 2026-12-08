@@ -250,6 +250,7 @@ async def test_require_active_consent_break_glass(db_session: AsyncSession):
 @pytest.mark.asyncio
 async def test_api_create_encounter_and_audit(api_client: AsyncClient, db_session: AsyncSession):
     patient_id = uuid.uuid4()
+    other_id = uuid.uuid4()
     payload = {
         "patient_id": str(patient_id),
         "physician_name": "Dr. Ayesha Malik",
@@ -264,11 +265,25 @@ async def test_api_create_encounter_and_audit(api_client: AsyncClient, db_sessio
         "document_s3_key": "prescriptions/rx-001.jpg",
     }
 
-    res = await api_client.post("/api/v1/encounters", json=payload)
+    db_session.add(Profile(id=patient_id, display_name="Patient", role="patient"))
+    db_session.add(Profile(id=other_id, display_name="Other", role="patient"))
+    await db_session.commit()
+
+    anon = await api_client.post("/api/v1/encounters", json=payload)
+    assert anon.status_code == 401
+    other = await api_client.post(
+        "/api/v1/encounters", json=payload, headers={"X-Patient-Id": str(other_id)}
+    )
+    assert other.status_code == 403
+
+    res = await api_client.post(
+        "/api/v1/encounters", json=payload, headers={"X-Patient-Id": str(patient_id)}
+    )
     assert res.status_code == 201
     data = res.json()
     assert data["physician_name"] == "Dr. Ayesha Malik"
     assert data["patient_id"] == str(patient_id)
+    assert data["verification_status"] == "PATIENT_CONFIRMED"
 
     # Verify AuditLog was written
     stmt = select(AuditLog).where(AuditLog.action_type == "ENCOUNTER_CREATE")
@@ -276,7 +291,7 @@ async def test_api_create_encounter_and_audit(api_client: AsyncClient, db_sessio
     audit = audit_res.scalars().first()
     assert audit is not None
     assert audit.patient_id == str(patient_id)
-    assert audit.actor_id == "Dr. Ayesha Malik"
+    assert audit.actor_id == str(patient_id)
     assert audit.severity == "INFO"
 
 
@@ -399,12 +414,15 @@ async def test_api_demographic_sandbox_isolation(api_client: AsyncClient, db_ses
         gender="Male",
         allergies=[],
     )
+    registrar_id = uuid.uuid4()
     db_session.add(patient)
+    db_session.add(Profile(id=registrar_id, display_name="Registrar", role="registrar"))
     await db_session.commit()
 
     res = await api_client.get(
         "/api/v1/patients/search",
         params={"cnic": "37405-9999999-9"},
+        headers={"X-Admin-Id": str(registrar_id)},
     )
     assert res.status_code == 200
     demographics = res.json()

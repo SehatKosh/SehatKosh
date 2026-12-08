@@ -240,7 +240,10 @@ async def test_demographic_sandbox_leak_prevention(direct_db: AsyncSession):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/api/v1/patients/search?cnic=3740512345671")
+        response = await client.get(
+            "/api/v1/patients/search?cnic=3740512345671",
+            headers={"X-Physician-Id": str(DOC_1_UUID)},
+        )
 
     assert response.status_code == 200
     data = response.json()
@@ -375,7 +378,10 @@ async def test_queue_filtering_active_only(direct_db: AsyncSession):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(f"/api/v1/queue/active?physician_id={DOC_1_UUID}")
+        response = await client.get(
+            f"/api/v1/queue/active?physician_id={DOC_1_UUID}",
+            headers={"X-Physician-Id": str(DOC_1_UUID)},
+        )
 
     assert response.status_code == 200
     queue = response.json()
@@ -403,7 +409,38 @@ async def test_queue_empty_for_physician_without_active_grants():
     """
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(f"/api/v1/queue/active?physician_id={DOC_2_UUID}")
+        response = await client.get(
+            f"/api/v1/queue/active?physician_id={DOC_2_UUID}",
+            headers={"X-Physician-Id": str(DOC_2_UUID)},
+        )
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+@pytest.mark.asyncio
+async def test_queue_requires_own_physician_identity():
+    """GET /queue/active: 401 without identity, 403 for another physician's queue."""
+    url = f"/api/v1/queue/active?physician_id={DOC_1_UUID}"
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        anon = await client.get(url)
+        other = await client.get(url, headers={"X-Physician-Id": str(DOC_2_UUID)})
+        patient = await client.get(url, headers={"X-Patient-Id": str(PATIENT_1_UUID)})
+
+    assert anon.status_code == 401
+    assert other.status_code == 403
+    assert patient.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_patient_search_requires_identity():
+    """GET /patients/search: 401 for anonymous callers, 403 for patient profiles."""
+    url = "/api/v1/patients/search?cnic=3740512345671"
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        anon = await client.get(url)
+        patient = await client.get(url, headers={"X-Patient-Id": str(PATIENT_1_UUID)})
+
+    assert anon.status_code == 401
+    assert patient.status_code == 403

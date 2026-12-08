@@ -14,6 +14,7 @@ export interface Patient {
   gender: "Male" | "Female";
   bloodGroup: string;
   medicalId: string;
+  cnicMasked?: string;
   phone: string;
   allergies: Allergy[];
   chronicConditions: string[];

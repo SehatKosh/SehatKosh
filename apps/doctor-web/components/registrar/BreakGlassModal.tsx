@@ -1,218 +1,264 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ShieldOff, AlertTriangle, X, Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ShieldAlert, Loader2, CheckCircle2 } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { searchPatientByCnic, submitBreakGlassOverride } from "@/lib/api-client";
-import { ApiError, errorMessage, fetchDoctorProfiles, type SessionProfile } from "@/lib/session";
+import { Button } from "@/components/ui/button";
+import {
+  searchPatientByCnic,
+  submitBreakGlassOverride,
+  type PatientDemographics,
+} from "@/lib/api-client";
+import { ApiError, fetchDoctorProfiles, type SessionProfile } from "@/lib/session";
+import { formatDateTime, friendlyError, normalizeCnic } from "@/lib/display";
 
-interface BreakGlassModalProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onGranted: () => void;
-  patientId?: string;
+const MIN_REASON = 20;
+
+interface BreakGlassSectionProps {
+  /** Patient chosen in step 1, if any. Otherwise the form asks for a CNIC or medical ID. */
+  patient?: PatientDemographics | null;
 }
 
-export function BreakGlassModal({ open, onOpenChange, onGranted, patientId }: BreakGlassModalProps) {
+const fieldCls =
+  "w-full h-12 rounded-md border border-slate-300 bg-white px-4 text-lg text-slate-900 placeholder:text-slate-400 focus:border-primary focus:outline-none";
+const labelCls = "block text-base font-semibold text-slate-900 mb-2";
+
+/**
+ * Emergency (break-glass) access for patients who cannot consent. Gives 2 hours of
+ * access and is written to the audit log by the backend.
+ */
+export function BreakGlassSection({ patient }: BreakGlassSectionProps) {
+  const [open, setOpen] = useState(false);
+  const [patientQuery, setPatientQuery] = useState("");
+  const [doctors, setDoctors] = useState<SessionProfile[]>([]);
+  const [doctorsError, setDoctorsError] = useState("");
+  const [doctorId, setDoctorId] = useState("");
   const [physician, setPhysician] = useState("");
   const [justification, setJustification] = useState("");
   const [witnessId, setWitnessId] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [granted, setGranted] = useState(false);
-  const [grantExpiresAt, setGrantExpiresAt] = useState<string | undefined>();
-  const [patientQuery, setPatientQuery] = useState("");
-  const [doctors, setDoctors] = useState<SessionProfile[]>([]);
-  const [doctorId, setDoctorId] = useState("");
+  const [granted, setGranted] = useState<{ name: string; expiresAt?: string } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    fetchDoctorProfiles().then(setDoctors).catch(() => setDoctors([]));
-  }, [open]);
+    if (!open || doctors.length) return;
+    fetchDoctorProfiles()
+      .then((d) => { setDoctors(d); setDoctorsError(""); })
+      .catch((err) => setDoctorsError(friendlyError(err)));
+  }, [open, doctors.length]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const reasonLen = justification.trim().length;
+  const blocker = !patient && !patientQuery.trim()
+    ? "Enter the patient's CNIC or medical ID."
+    : !doctorId
+      ? "Choose the doctor who needs access."
+      : physician.trim().length < 2
+        ? "Enter the treating doctor's name."
+        : reasonLen < MIN_REASON
+          ? `Reason needs ${MIN_REASON - reasonLen} more characters.`
+          : witnessId.trim().length < 2
+            ? "Enter the witness badge ID."
+            : "";
+
+  const pickDoctor = (id: string) => {
+    setDoctorId(id);
+    const d = doctors.find((x) => x.id === id);
+    if (d && (!physician || doctors.some((x) => x.display_name === physician))) setPhysician(d.display_name);
+  };
+
+  const submit = async () => {
     setError("");
     setLoading(true);
-
     try {
-      // Validation (justification length, witness, names) is enforced by the backend;
-      // its 422 detail is shown verbatim below.
-      let targetPatientId = patientId;
-      if (!targetPatientId) {
-        if (!patientQuery.trim()) throw new Error("Enter the patient's CNIC or MRN.");
+      let target = patient ?? null;
+      if (!target) {
+        const q = patientQuery.trim();
         try {
-          targetPatientId = (await searchPatientByCnic(patientQuery.trim())).id;
+          target = await searchPatientByCnic(normalizeCnic(q) ?? q.toUpperCase());
         } catch (err) {
-          if (err instanceof ApiError && err.status === 404) throw new Error("No patient found for that CNIC/MRN.");
+          if (err instanceof ApiError && err.status === 404) {
+            throw new Error("No patient matches that CNIC or medical ID.");
+          }
           throw err;
         }
       }
-
       const grant = await submitBreakGlassOverride({
-        patient_id: targetPatientId,
-        physician_id: doctorId || undefined,
-        treating_physician_name: physician,
-        witness_staff_id: witnessId,
-        justification,
+        patient_id: target.id,
+        physician_id: doctorId,
+        treating_physician_name: physician.trim(),
+        witness_staff_id: witnessId.trim(),
+        justification: justification.trim(),
       });
-      setGrantExpiresAt(grant.expires_at);
-      setGranted(true);
-      setTimeout(() => {
-        onGranted();
-        onOpenChange(false);
-        setGranted(false);
-      }, 1500);
-    } catch (err: any) {
-      setError(errorMessage(err) || "Failed to execute break-glass override.");
+      setGranted({ name: target.name, expiresAt: grant.expires_at });
+      setConfirmOpen(false);
+      setJustification("");
+      setWitnessId("");
+      setPatientQuery("");
+    } catch (err) {
+      setError(err instanceof Error && !(err instanceof ApiError) && err.message.startsWith("No patient")
+        ? err.message
+        : `${friendlyError(err)} Emergency access was not given.`);
+      setConfirmOpen(false);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleClose = () => {
-    if (!loading) { onOpenChange(false); setGranted(false); setError(""); }
-  };
-
   return (
-    <Dialog.Root open={open} onOpenChange={handleClose}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white rounded-2xl shadow-2xl p-6 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95">
-          {/* Header */}
-          <div className="flex items-start justify-between mb-5">
-            <div className="flex items-center gap-3">
-              <div className="h-11 w-11 rounded-xl bg-red-100 flex items-center justify-center shrink-0">
-                <ShieldOff className="h-6 w-6 text-red-600" />
-              </div>
-              <div>
-                <Dialog.Title className="text-base font-bold text-foreground">Emergency Break-Glass Access</Dialog.Title>
-                <Dialog.Description className="text-xs text-red-600 font-semibold mt-0.5">
-                  ⚠ This action is audited and flagged as high-priority
-                </Dialog.Description>
-              </div>
+    <section aria-labelledby="bg-heading" className="rounded-xl border-2 border-red-300 bg-white p-6 space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <ShieldAlert className="h-7 w-7 text-red-600 shrink-0 mt-0.5" aria-hidden />
+          <div>
+            <h2 id="bg-heading" className="text-2xl font-bold text-slate-900">
+              Emergency access (unconscious or unable to consent)
+            </h2>
+            <p className="text-base text-slate-600 mt-1">
+              Gives a doctor 2 hours of access without the patient&apos;s approval. Every use is recorded in the audit log.
+            </p>
+          </div>
+        </div>
+        {!open && (
+          <Button
+            id="break-glass-trigger"
+            variant="outline"
+            className="border-red-300 text-red-700 hover:bg-red-50"
+            onClick={() => { setOpen(true); setGranted(null); }}
+          >
+            Use emergency access
+          </Button>
+        )}
+      </div>
+
+      {granted && (
+        <div role="status" className="rounded-lg border-2 border-green-600 bg-green-50 p-5 flex items-start gap-3">
+          <CheckCircle2 className="h-7 w-7 text-green-700 shrink-0" aria-hidden />
+          <p className="text-lg text-green-900">
+            <strong>Emergency access given for {granted.name}</strong>
+            {granted.expiresAt ? ` until ${formatDateTime(granted.expiresAt)}` : ""}. It is recorded in the audit log.
+          </p>
+        </div>
+      )}
+
+      {open && (
+        <form
+          className="space-y-5"
+          onSubmit={(e) => { e.preventDefault(); if (!blocker) setConfirmOpen(true); }}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div>
+              <label htmlFor="bg-patient" className={labelCls}>Patient</label>
+              {patient ? (
+                <p id="bg-patient" className="h-12 flex items-center text-lg font-semibold text-slate-900">
+                  {patient.name} (ID {patient.mrn})
+                </p>
+              ) : (
+                <input
+                  id="bg-patient"
+                  className={fieldCls}
+                  value={patientQuery}
+                  onChange={(e) => setPatientQuery(e.target.value)}
+                  placeholder="CNIC or medical ID, e.g. SK-2026-0001"
+                  autoComplete="off"
+                />
+              )}
             </div>
-            <Dialog.Close asChild>
-              <button className="text-muted-foreground hover:text-foreground p-1 rounded-lg hover:bg-slate-100">
-                <X className="h-4 w-4" />
-              </button>
-            </Dialog.Close>
+            <div>
+              <label htmlFor="bg-doctor" className={labelCls}>Doctor who needs access</label>
+              <select
+                id="bg-doctor"
+                className={fieldCls}
+                value={doctorId}
+                onChange={(e) => pickDoctor(e.target.value)}
+              >
+                <option value="">{doctorsError ? "Couldn't load doctors" : doctors.length ? "Choose a doctor" : "Loading doctors…"}</option>
+                {doctors.map((d) => (
+                  <option key={d.id} value={d.id}>{d.display_name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bg-physician" className={labelCls}>Treating doctor&apos;s name</label>
+              <input
+                id="bg-physician"
+                className={fieldCls}
+                value={physician}
+                onChange={(e) => setPhysician(e.target.value)}
+                placeholder="Full name"
+              />
+            </div>
+            <div>
+              <label htmlFor="bg-witness" className={labelCls}>Witness badge ID</label>
+              <input
+                id="bg-witness"
+                className={fieldCls}
+                value={witnessId}
+                onChange={(e) => setWitnessId(e.target.value)}
+                placeholder="e.g. SHF-2891"
+                autoComplete="off"
+              />
+            </div>
+          </div>
+          <div>
+            <div className="flex items-baseline justify-between mb-2">
+              <label htmlFor="bg-justification" className="text-base font-semibold text-slate-900">
+                Reason for emergency access
+              </label>
+              <span
+                aria-live="polite"
+                className={`text-base tabular-nums ${reasonLen >= MIN_REASON ? "text-green-700" : "text-slate-500"}`}
+              >
+                {reasonLen} / {MIN_REASON} characters minimum
+              </span>
+            </div>
+            <textarea
+              id="bg-justification"
+              rows={3}
+              className="w-full rounded-md border border-slate-300 bg-white px-4 py-3 text-lg text-slate-900 placeholder:text-slate-400 focus:border-primary focus:outline-none"
+              value={justification}
+              onChange={(e) => setJustification(e.target.value)}
+              placeholder="e.g. Brought in unconscious after a road accident, needs allergy history"
+            />
           </div>
 
-          {granted ? (
-            <div className="text-center py-6 space-y-3">
-              <div className="h-14 w-14 rounded-full bg-green-100 flex items-center justify-center mx-auto">
-                <ShieldOff className="h-7 w-7 text-green-600" />
-              </div>
-              <p className="text-sm font-bold text-green-700">Emergency Access Granted</p>
-              <p className="text-xs text-muted-foreground">
-                {grantExpiresAt ? `Access until ${new Date(grantExpiresAt).toLocaleString()}.` : "Access granted."} Flagged CRITICAL in the audit log.
-              </p>
+          {error && <p role="alert" data-testid="bg-error" className="text-lg text-red-700">{error}</p>}
+
+          <div className="flex flex-wrap items-center gap-4">
+            <Button
+              id="bg-submit"
+              type="submit"
+              disabled={!!blocker || loading}
+              className="bg-white border-2 border-red-600 text-red-700 hover:bg-red-50 shadow-none"
+            >
+              Give emergency access
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => { setOpen(false); setError(""); }}>
+              Close
+            </Button>
+            {blocker && <span className="text-base text-slate-600">{blocker}</span>}
+          </div>
+        </form>
+      )}
+
+      <Dialog.Root open={confirmOpen} onOpenChange={(o) => !loading && setConfirmOpen(o)}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/50" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[min(92vw,560px)] rounded-xl bg-white p-8 space-y-5 border border-slate-200">
+            <Dialog.Title className="text-2xl font-bold text-slate-900">Give emergency access?</Dialog.Title>
+            <Dialog.Description className="text-lg text-slate-700">
+              Gives 2 hours of access and is recorded in the audit log.
+            </Dialog.Description>
+            <div className="flex justify-end gap-3">
+              <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={loading}>Cancel</Button>
+              <Button variant="destructive" onClick={submit} disabled={loading} className="gap-2" id="bg-confirm">
+                {loading && <Loader2 className="h-5 w-5 animate-spin" />}
+                Yes, give access
+              </Button>
             </div>
-          ) : (
-            <>
-              <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-xl mb-5">
-                <AlertTriangle className="h-4 w-4 text-red-500 shrink-0 mt-0.5" />
-                <p className="text-xs text-red-700">
-                  For emergency cases unable to consent via mobile. Immediate 2-hour access is granted and recorded in the immutable security audit ledger.
-                </p>
-              </div>
-
-              <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-                {!patientId && (
-                  <div>
-                    <label className="text-xs font-semibold text-foreground block mb-1.5">
-                      Patient CNIC or MRN <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      id="bg-patient"
-                      type="text"
-                      value={patientQuery}
-                      onChange={(e) => setPatientQuery(e.target.value)}
-                      placeholder="XXXXX-XXXXXXX-X or MRN"
-                      className="w-full text-sm border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-red-300"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="text-xs font-semibold text-foreground block mb-1.5">Assign to Doctor</label>
-                  <select
-                    id="bg-doctor"
-                    value={doctorId}
-                    onChange={(e) => {
-                      setDoctorId(e.target.value);
-                      const d = doctors.find((x) => x.id === e.target.value);
-                      if (d && !physician) setPhysician(d.display_name);
-                    }}
-                    className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-red-300"
-                  >
-                    <option value="">— Select doctor (grant appears in their queue) —</option>
-                    {doctors.map((d) => (
-                      <option key={d.id} value={d.id}>{d.display_name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-foreground block mb-1.5">
-                    Treating ER Physician Name <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="bg-physician"
-                    type="text"
-                    value={physician}
-                    onChange={(e) => setPhysician(e.target.value)}
-                    placeholder="Dr. Full Name"
-                    className="w-full text-sm border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-red-300"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-foreground block mb-1.5">
-                    Clinical Emergency Justification <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    id="bg-justification"
-                    rows={3}
-                    value={justification}
-                    onChange={(e) => setJustification(e.target.value)}
-                    placeholder="Describe the clinical emergency requiring immediate record access..."
-                    className="w-full text-sm border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-red-300 resize-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-foreground block mb-1.5">
-                    Witness Staff ID <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="bg-witness"
-                    type="text"
-                    value={witnessId}
-                    onChange={(e) => setWitnessId(e.target.value)}
-                    placeholder="Staff badge ID (e.g. SHF-2891)"
-                    className="w-full text-sm border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-red-300"
-                  />
-                </div>
-
-                {error && <p role="alert" data-testid="bg-error" className="text-xs text-red-600">{error}</p>}
-
-                <Button
-                  type="submit"
-                  variant="destructive"
-                  className="w-full gap-2"
-                  disabled={loading}
-                  id="bg-submit"
-                >
-                  {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldOff className="h-4 w-4" />}
-                  Grant Emergency Access
-                </Button>
-              </form>
-            </>
-          )}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </section>
   );
 }

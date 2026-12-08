@@ -11,6 +11,7 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { NetInfoState } from "@react-native-community/netinfo";
+import { AppState } from "react-native";
 import {
   DEFAULT_PATIENT_ID,
   saveEncounter,
@@ -23,6 +24,7 @@ import {
 import { convertPdfToJpegPages } from "./pdfToImages";
 import {
   checkScribeHealth,
+  isAbortError,
   recognizeImageWithScribe,
   ScribeOcrError,
 } from "./scribeOcr";
@@ -161,12 +163,36 @@ export async function clearSyncedItems(): Promise<void> {
   await saveOfflineQueue(pending);
 }
 
+/** Live (in-memory only) OCR progress text per syncing item; never persisted. */
+type SyncProgressListener = (itemId: string, text: string | null) => void;
+const syncProgressListeners = new Set<SyncProgressListener>();
+
+export function subscribeSyncProgress(listener: SyncProgressListener): () => void {
+  syncProgressListeners.add(listener);
+  return () => {
+    syncProgressListeners.delete(listener);
+  };
+}
+
+function emitSyncProgress(itemId: string, text: string | null) {
+  syncProgressListeners.forEach((l) => l(itemId, text));
+}
+
 /**
  * Synchronize a single queued item through Scribe OCR -> Structurer -> PostgreSQL + S3.
  */
 export async function syncOfflineItem(
   item: OfflineScanItem
 ): Promise<{ success: boolean; data?: unknown; error?: string }> {
+  // Abort the scan job (server DELETE) if the app goes to the background.
+  const controller = new AbortController();
+  const appSub = AppState.addEventListener("change", (s) => {
+    if (s === "background") controller.abort();
+  });
+  const ocrOpts = {
+    signal: controller.signal,
+    onProgress: (text: string) => emitSyncProgress(item.id, text),
+  };
   try {
     const currentQueue = await getOfflineQueue();
     await saveOfflineQueue(
@@ -189,8 +215,8 @@ export async function syncOfflineItem(
       if (pdfPages.rasterized && pdfPages.pageUris.length > 0) {
         const pageTexts: string[] = [];
         for (let i = 0; i < pdfPages.pageUris.length; i++) {
-          const ocr = await recognizeImageWithScribe(pdfPages.pageUris[i]);
-          requestIds.push(ocr.requestId);
+          const ocr = await recognizeImageWithScribe(pdfPages.pageUris[i], ocrOpts);
+          if (ocr.requestId) requestIds.push(ocr.requestId);
           pageTexts.push(`--- Page ${i + 1} ---\n${ocr.text}`);
         }
         rawText = pageTexts.join("\n\n");
@@ -201,8 +227,8 @@ export async function syncOfflineItem(
             : "PDF medical report uploaded from offline queue (rasterization pending).";
       }
     } else {
-      const ocr = await recognizeImageWithScribe(item.localUri);
-      requestIds.push(ocr.requestId);
+      const ocr = await recognizeImageWithScribe(item.localUri, ocrOpts);
+      if (ocr.requestId) requestIds.push(ocr.requestId);
       rawText = ocr.text;
     }
 
@@ -291,6 +317,18 @@ export async function syncOfflineItem(
 
     return { success: true, data: savedEncounter };
   } catch (err: unknown) {
+    if (isAbortError(err) || controller.signal.aborted) {
+      // Cancelled/backgrounded: not a failure. Stays queued for the next auto-retry.
+      const q = await getOfflineQueue();
+      await saveOfflineQueue(
+        q.map((x) =>
+          x.id === item.id && x.status === "SYNCING"
+            ? { ...x, status: item.status === "FAILED" ? ("FAILED" as const) : ("PENDING_OCR_SYNC" as const) }
+            : x
+        )
+      );
+      return { success: false, error: "cancelled" };
+    }
     const message =
       err instanceof ScribeOcrError || err instanceof Error
         ? err.message
@@ -312,6 +350,9 @@ export async function syncOfflineItem(
     );
 
     return { success: false, error: message };
+  } finally {
+    appSub.remove();
+    emitSyncProgress(item.id, null);
   }
 }
 
@@ -326,58 +367,100 @@ export function isOfflineSyncInFlight(): boolean {
  * Synchronize all pending items in the offline queue.
  * Concurrent callers share the in-flight run instead of starting a duplicate.
  */
-export function syncAllPendingItems(): Promise<{
+export function syncAllPendingItems(opts: { auto?: boolean } = {}): Promise<{
   total: number;
   synced: number;
 }> {
   if (inFlightSync) return inFlightSync;
-  inFlightSync = runSyncAllPendingItems().finally(() => {
+  inFlightSync = runSyncAllPendingItems(!!opts.auto).finally(() => {
     inFlightSync = null;
   });
   return inFlightSync;
 }
 
-async function runSyncAllPendingItems(): Promise<{
+/** Automatic retries stop after this many failed attempts; the user can still tap Sync. */
+export const MAX_AUTO_ATTEMPTS = 3;
+
+async function runSyncAllPendingItems(auto: boolean): Promise<{
   total: number;
   synced: number;
 }> {
   const queue = await getOfflineQueue();
+  // A "SYNCING" item seen here is stale (app killed mid-sync): only one run happens at a time.
   const pending = queue.filter(
-    (item) => item.status === "PENDING_OCR_SYNC" || item.status === "FAILED"
+    (item) =>
+      (item.status === "PENDING_OCR_SYNC" || item.status === "FAILED" || item.status === "SYNCING") &&
+      !(auto && (item.attempts || 0) >= MAX_AUTO_ATTEMPTS)
   );
+  if (pending.length === 0) return { total: 0, synced: 0 };
+
+  // Automatic runs only re-run OCR when the scanner is reachable; otherwise wait quietly
+  // (no attempt is counted, no error is written).
+  if (auto) {
+    const scanner = await checkScribeHealth().catch(() => null);
+    if (!scanner?.ready) return { total: pending.length, synced: 0 };
+  }
 
   let syncedCount = 0;
   for (const item of pending) {
     const res = await syncOfflineItem(item);
     if (res.success) syncedCount++;
+    else if (res.error === "cancelled") break; // backgrounded: resume on next auto-retry
   }
 
   return { total: pending.length, synced: syncedCount };
 }
 
+const AUTO_SYNC_DEBOUNCE_MS = 5000;
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+const autoSyncWaiters: Array<{
+  done?: (synced: number) => void;
+  start?: () => void;
+}> = [];
+
+/**
+ * Debounced (5 s) automatic retry. Triggers (screen focus, app foreground, server
+ * reconnect, network online) collapse into one run; never overlaps a running sync.
+ */
+export function requestAutoSync(
+  onDone?: (syncedCount: number) => void,
+  onStart?: () => void
+): void {
+  if (onDone || onStart) autoSyncWaiters.push({ done: onDone, start: onStart });
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    const waiters = autoSyncWaiters.splice(0);
+    waiters.forEach((w) => w.start?.());
+    syncAllPendingItems({ auto: true })
+      .then((res) => waiters.forEach((w) => w.done?.(res.synced)))
+      .catch((err) => {
+        console.warn("[offlineQueue] auto-sync failed:", err);
+        waiters.forEach((w) => w.done?.(0));
+      });
+  }, AUTO_SYNC_DEBOUNCE_MS);
+}
+
 /**
  * Initialize automatic background synchronization listener.
- * Listens for NetInfo connectivity transitions and triggers sync when connected.
+ * Listens for NetInfo connectivity transitions and app foreground.
  */
 export function startAutoSyncListener(
   onSyncComplete?: (syncedCount: number) => void
 ): () => void {
+  const trigger = () => requestAutoSync(onSyncComplete);
   const unsubscribe = NetInfo.addEventListener((state: NetInfoState) => {
     const isOnline = Boolean(
       state.isConnected && state.isInternetReachable !== false
     );
-
-    if (isOnline) {
-      console.log(
-        "[offlineQueue] Network online detected. Triggering auto-sync..."
-      );
-      syncAllPendingItems().then((res) => {
-        if (res.synced > 0 && onSyncComplete) {
-          onSyncComplete(res.synced);
-        }
-      });
-    }
+    if (isOnline) trigger();
+  });
+  const appSub = AppState.addEventListener("change", (s) => {
+    if (s === "active") trigger();
   });
 
-  return unsubscribe;
+  return () => {
+    unsubscribe();
+    appSub.remove();
+  };
 }

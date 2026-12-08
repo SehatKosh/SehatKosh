@@ -491,6 +491,9 @@ export interface QueueItem {
   is_break_glass?: boolean;
   /** Server consent grant id (for extension requests). */
   grantId?: string;
+  bloodGroup?: string;
+  /** Server consent_granted_at. */
+  grantedAt?: string;
 }
 
 export interface HospitalStaff {

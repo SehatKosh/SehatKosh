@@ -257,7 +257,12 @@ export async function prepareImageForAvi(uri: string): Promise<PreparedImage> {
 // ─── SSE Dual-Engine Streaming ───────────────────────────────────────────────
 
 export interface StreamAviChatOptions {
-  prompt: string;
+  /** Multipart prompt (image turns): the current question only. */
+  prompt?: string;
+  /** Prior turns + new question (text turns), sent as JSON. No system role: the server owns it. */
+  messages?: Array<{ role: "user" | "assistant"; content: string }>;
+  /** Patient object: JSON field on text turns, JSON string on multipart. */
+  patient?: Record<string, unknown>;
   image?: PreparedImage | null;
   onDelta: (textChunk: string) => void;
   onStageChange?: (stage: "uploading" | "queued" | "generating") => void;
@@ -328,7 +333,7 @@ function parseSseLine(line: string): { done: boolean; content?: string; error?: 
  */
 function streamViaXhr(
   endpoint: string,
-  formData: FormData,
+  body: FormData | string,
   options: StreamAviChatOptions
 ): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -352,6 +357,7 @@ function streamViaXhr(
 
     xhr.open("POST", endpoint);
     xhr.setRequestHeader("Accept", "text/event-stream");
+    if (typeof body === "string") xhr.setRequestHeader("Content-Type", "application/json");
 
     xhr.onprogress = () => {
       // Transition stage to queued / generating
@@ -449,7 +455,7 @@ function streamViaXhr(
     };
 
     try {
-      xhr.send(formData as any);
+      xhr.send(body as any);
     } catch (err: any) {
       reject(new AviClientError(err.message || "Failed to send request", 0));
     }
@@ -463,8 +469,20 @@ export async function streamAviChat(options: StreamAviChatOptions): Promise<stri
   const baseUrl = options.baseUrl || (await getAviBaseUrl());
   const completionsEndpoint = `${baseUrl}/v1/chat/completions`;
 
+  if (options.messages && !options.image) {
+    const body = JSON.stringify({
+      messages: options.messages,
+      ...(options.patient ? { patient: options.patient } : {}),
+      stream: true,
+      temperature: 0.7,
+      max_tokens: 512,
+    });
+    return streamViaXhr(completionsEndpoint, body, options);
+  }
+
   const formData = new FormData();
-  formData.append("prompt", options.prompt);
+  formData.append("prompt", options.prompt ?? "");
+  if (options.patient) formData.append("patient", JSON.stringify(options.patient));
   formData.append("stream", "true");
   formData.append("temperature", "0.7");
   formData.append("max_tokens", "512");

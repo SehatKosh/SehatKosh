@@ -5,9 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AVI_EMPTY_FALLBACK,
-  HISTORY_INSTRUCTION,
   buildConversationHistory,
-  buildGroundedPrompt,
+  buildAviRequest,
   parseAviResponse,
   sanitizeAviOutput,
 } from "../promptGuard";
@@ -70,38 +69,39 @@ test("empty after strip falls back to the friendly message (not while streaming)
 
 const u = (content: string) => ({ role: "user", content });
 const a = (content: string) => ({ role: "assistant", content });
+const fmt = (t: { role: string; content: string }[]) => t.map((m) => `${m.role}: ${m.content}`);
 
-test("empty history returns empty string", () => {
-  assert.equal(buildConversationHistory([], "Can I take it?"), "");
+test("empty history (new chat) returns []", () => {
+  assert.deepEqual(buildConversationHistory([], "Can I take it?"), []);
 });
 
-test("follow-up gets prior turn; instruction line precedes history", () => {
+test("follow-up gets prior turns as role-tagged messages", () => {
   const h = buildConversationHistory([u("Is ibuprofen ok for headache?"), a("Yes, with food.")], "Can I take it?");
-  assert.equal(
-    h,
-    `${HISTORY_INSTRUCTION}\nConversation so far:\nUser: Is ibuprofen ok for headache?\nAvi: Yes, with food.`
-  );
+  assert.deepEqual(h, [
+    { role: "user", content: "Is ibuprofen ok for headache?" },
+    { role: "assistant", content: "Yes, with food." },
+  ]);
 });
 
 test("caps at 6 messages (3 user + 3 assistant), newest kept, oldest first", () => {
   const msgs = [];
   for (let i = 1; i <= 5; i++) msgs.push(u(`q${i}`), a(`a${i}`));
-  const lines = buildConversationHistory(msgs, "next").split("\n").slice(2);
-  assert.deepEqual(lines, ["User: q3", "Avi: a3", "User: q4", "Avi: a4", "User: q5", "Avi: a5"]);
+  assert.deepEqual(fmt(buildConversationHistory(msgs, "next")), [
+    "user: q3", "assistant: a3", "user: q4", "assistant: a4", "user: q5", "assistant: a5",
+  ]);
 });
 
 test("each message truncated to 350 chars with ellipsis", () => {
   const h = buildConversationHistory([u("x".repeat(500))], "next");
-  const line = h.split("\n")[2];
-  assert.equal(line, `User: ${"x".repeat(349)}…`);
+  assert.equal(h[0].content, `${"x".repeat(349)}…`);
 });
 
 test("total budget 1800 chars drops oldest first", () => {
   const msgs = [u("1" + "a".repeat(400)), a("2" + "b".repeat(400)), u("3" + "c".repeat(400)), a("4" + "d".repeat(400)), u("5" + "e".repeat(400)), a("6" + "f".repeat(400))];
-  const lines = buildConversationHistory(msgs, "next").split("\n").slice(2);
-  assert.ok(lines.join("\n").length <= 1800);
-  assert.equal(lines.length, 5);
-  assert.ok(lines[0].startsWith("Avi: 2"));
+  const h = buildConversationHistory(msgs, "next");
+  assert.ok(h.reduce((n, m) => n + m.content.length, 0) <= 1800);
+  assert.equal(h.length, 5);
+  assert.ok(h[0].content.startsWith("2"));
 });
 
 test("skips errors, empty, fallback, streaming-incomplete; sanitizes assistant text", () => {
@@ -118,19 +118,71 @@ test("skips errors, empty, fallback, streaming-incomplete; sanitizes assistant t
     ],
     "Can I take it?"
   );
-  assert.equal(h.split("\n").slice(2).join("|"), "User: Is ibuprofen ok?|Avi: Yes, with food.");
+  assert.deepEqual(fmt(h), ["user: Is ibuprofen ok?", "assistant: Yes, with food."]);
 });
 
 test("latest user message is not duplicated", () => {
   const h = buildConversationHistory([u("Hi"), a("Hello!"), u("Can I take it?")], "Can I take it?");
-  assert.deepEqual(h.split("\n").slice(2), ["User: Hi", "Avi: Hello!"]);
+  assert.deepEqual(fmt(h), ["user: Hi", "assistant: Hello!"]);
 });
 
-test("grounded prompt: history sits before the new question; allergy note still from new message", () => {
-  const history = buildConversationHistory([u("Is ibuprofen ok?"), a("Yes, with food.")], "What about my peanut allergy?");
-  const p = buildGroundedPrompt("What about my peanut allergy?", true, { allergies: ["Sulfa"] }, history);
-  assert.ok(p.indexOf("Conversation so far:") < p.indexOf("User: What about my peanut allergy?"));
-  assert.ok(p.indexOf("[/CONTEXT]") < p.indexOf("Conversation so far:"));
-  assert.match(p, /peanut/i);
-  assert.equal(p.split("You are Avi").length, 2); // system prompt once
+// ─── buildAviRequest ─────────────────────────────────────────────────────────
+
+test("text turn: no system role; prior turns then the raw new question last", () => {
+  const history = buildConversationHistory([u("Is ibuprofen ok?"), a("Yes, with food.")], "How are you?");
+  const r = buildAviRequest({ userText: "How are you?", includeHealthProfile: true, profile: { allergies: ["Sulfa"] }, history, hasImage: false });
+  assert.equal(r.kind, "messages");
+  if (r.kind !== "messages") return;
+  assert.deepEqual(r.messages.map((m) => m.role), ["user", "assistant", "user"]);
+  assert.ok(!r.messages.some((m) => (m.role as string) === "system"));
+  assert.ok(!r.messages.some((m) => /You are Avi|\[CONTEXT/.test(m.content)));
+  assert.deepEqual(r.messages[r.messages.length - 1], { role: "user", content: "How are you?" });
+});
+
+test("history never appears inside the last message", () => {
+  const history = buildConversationHistory([u("Is ibuprofen ok?"), a("Yes, with food.")], "Can I take it?");
+  const r = buildAviRequest({ userText: "Can I take it?", includeHealthProfile: true, profile: {}, history, hasImage: false });
+  if (r.kind !== "messages") throw new Error("expected messages");
+  assert.equal(r.messages[r.messages.length - 1].content, "Can I take it?");
+  assert.ok(!/ibuprofen|with food|User:|Conversation so far/i.test(r.messages[r.messages.length - 1].content));
+});
+
+test("empty history (new chat): only the new question", () => {
+  const r = buildAviRequest({ userText: "Hello", includeHealthProfile: true, profile: {}, history: [], hasImage: false });
+  if (r.kind !== "messages") throw new Error("expected messages");
+  assert.deepEqual(r.messages, [{ role: "user", content: "Hello" }]);
+});
+
+test("patient object: expected fields, plain med names, empties omitted, allergies []", () => {
+  const full = buildAviRequest({
+    userText: "Hi", includeHealthProfile: true, history: [], hasImage: false,
+    profile: { name: "Ali", age: 40, gender: "Male", allergies: ["Sulfa"], chronicConditions: ["Asthma"], activeMedications: ["Salbutamol"] },
+  });
+  assert.deepEqual(full.patient, { name: "Ali", age: 40, gender: "Male", allergies: ["Sulfa"], conditions: ["Asthma"], medications: ["Salbutamol"] });
+  const sparse = buildAviRequest({
+    userText: "Hi", includeHealthProfile: true, history: [], hasImage: false,
+    profile: { name: "", gender: "  ", allergies: [], chronicConditions: [], activeMedications: [] },
+  });
+  assert.deepEqual(sparse.patient, { allergies: [] });
+  assert.ok(!Object.values(sparse.patient).some((v) => v === null || v === undefined));
+});
+
+test("R-9 allergy check still runs on the NEW message; user message stays raw", () => {
+  const r = buildAviRequest({ userText: "What about my peanut allergy?", includeHealthProfile: true, profile: { allergies: ["Sulfa"] }, history: [], hasImage: false });
+  if (r.kind !== "messages") throw new Error("expected messages");
+  assert.deepEqual(r.allergyNotes, ["The user mentioned Peanut. It is NOT in their saved allergies."]);
+  assert.equal(r.messages[0].content, "What about my peanut allergy?");
+  const ok = buildAviRequest({ userText: "My sulfa allergy?", includeHealthProfile: true, profile: { allergies: ["Sulfa"] }, history: [], hasImage: false });
+  assert.deepEqual(ok.allergyNotes, []);
+});
+
+test("image turn: prompt is the question only, patient serializes to a JSON string, no history", () => {
+  const history = buildConversationHistory([u("Is ibuprofen ok?"), a("Yes, with food.")], "What is this report?");
+  const r = buildAviRequest({ userText: "What is this report?", includeHealthProfile: true, profile: { name: "Ali", allergies: [] }, history, hasImage: true });
+  assert.equal(r.kind, "multipart");
+  if (r.kind !== "multipart") return;
+  assert.equal(r.prompt, "What is this report?");
+  const patientField = JSON.stringify(r.patient);
+  assert.equal(typeof patientField, "string");
+  assert.deepEqual(JSON.parse(patientField), { name: "Ali", allergies: [] });
 });

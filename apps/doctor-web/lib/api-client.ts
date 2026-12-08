@@ -403,6 +403,26 @@ export async function searchPatientByCnic(
 }
 
 /**
+ * Registrar directory: GET /fhir/R4/Patient (no filter) lists every patient's
+ * MRN; each is then resolved through the existing demographic search so the desk
+ * can pick by name. Demographics only — same PII sandbox as searchPatientByCnic.
+ */
+export async function listPatientDirectory(): Promise<PatientDemographics[]> {
+  const bundle = await apiJson<any>("/fhir/R4/Patient");
+  const mrns: string[] = (bundle?.entry ?? [])
+    .map((e: any) =>
+      (e?.resource?.identifier ?? []).find((i: any) => String(i?.system ?? "").endsWith("/mrn"))?.value
+    )
+    .filter((v: unknown): v is string => typeof v === "string" && v.length > 0);
+  const rows = await Promise.all(
+    mrns.map((mrn) => searchPatientByCnic(mrn).catch(() => null))
+  );
+  return rows
+    .filter((r): r is PatientDemographics => r !== null)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
  * Fetch patient dossier guarded by the server-side consent grant.
  * 403 → locked: true. Physician id defaults to the signed-in profile.
  */
@@ -546,6 +566,8 @@ export async function fetchDoctorQueue(
         ? item.status
         : "waiting") as "waiting" | "in_consultation" | "completed",
       is_break_glass: Boolean(item.is_break_glass),
+      bloodGroup: item.blood_group ?? undefined,
+      grantedAt: item.consent_granted_at ?? undefined,
     };
   });
 }

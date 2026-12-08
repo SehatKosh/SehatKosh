@@ -127,7 +127,7 @@ export default function LandingPage() {
                 </div>
                 <div className="grid grid-cols-[8rem_1fr] gap-4 px-5 py-3">
                   <dt className="text-slate-500">Access window</dt>
-                  <dd>4 hours from approval</dd>
+                  <dd>24 hours from approval</dd>
                 </div>
               </dl>
               <figcaption className="border-t border-slate-200 bg-slate-50 px-5 py-3 text-xs text-slate-500 rounded-b-lg">

@@ -209,6 +209,46 @@ export default function DoctorDossierPage({ params }: PageProps) {
   }
 
   const isLockedOut = Boolean(dossier.locked || consentSession.isExpired || patient.accessStatus === "expired");
+
+  if (isLockedOut) {
+    const allergyNames = (patient.allergies || [])
+      .map((a: any) => (typeof a === "string" ? a : a?.substance ?? a?.name ?? ""))
+      .filter(Boolean);
+    return (
+      <div className="px-8 py-8 max-w-5xl mx-auto w-full space-y-6">
+        <header>
+          <h1 className="text-4xl font-bold text-slate-900">{patient.name || "Patient"}</h1>
+          <p className="text-lg text-slate-600 mt-2">
+            {patient.age ? `${patient.age} years` : "Age not recorded"}
+            {patient.gender ? `, ${patient.gender}` : ""}
+            {patient.bloodGroup ? `, blood group ${patient.bloodGroup}` : ""}
+          </p>
+        </header>
+        {allergyNames.length > 0 && (
+          <div role="alert" className="rounded-lg border-2 border-red-600 bg-red-50 px-6 py-4 text-xl font-semibold text-red-800">
+            Allergies: {allergyNames.join(", ")}
+          </div>
+        )}
+        <section className="rounded-xl border-2 border-slate-300 bg-white p-8 space-y-5">
+          <div className="flex items-start gap-4">
+            <Lock className="h-9 w-9 text-slate-600 shrink-0" aria-hidden />
+            <div className="space-y-2">
+              <h2 className="text-3xl font-bold text-slate-900">Your access to this record has ended</h2>
+              <p className="text-lg text-slate-700">
+                Access lasts 24 hours after the patient approves. Ask {patient.name || "the patient"} for more time; they approve it on their phone.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Button size="lg" onClick={handleRequestExtension} disabled={extending} id="locked-request-extension">
+              {extending ? "Sending…" : "Request extension"}
+            </Button>
+            <Button size="lg" variant="outline" onClick={() => router.push("/doctor/queue")}>Back to queue</Button>
+          </div>
+        </section>
+      </div>
+    );
+  }
   const isEncounterFinalized =
     Boolean(localFinalizedEncounters[selectedEncounter?.id || ""]) ||
     (selectedEncounter as any)?.status === "FINALIZED" ||
@@ -494,31 +534,6 @@ export default function DoctorDossierPage({ params }: PageProps) {
           </div>
         </div>
 
-        {/* Lockout overlay */}
-        {isLockedOut && (
-          <div className="absolute inset-0 z-40 bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="bg-white border border-border rounded-2xl p-8 max-w-md w-full shadow-2xl text-center space-y-4">
-              <div className="h-14 w-14 rounded-full bg-red-100 flex items-center justify-center mx-auto text-red-600">
-                <Lock className="h-7 w-7" />
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-foreground">Consent Window Expired</h3>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Patient authorization for <strong>{patient.name}</strong> has concluded.
-                  Request an access extension to re-enable clinical inspection.
-                </p>
-              </div>
-              <div className="flex gap-3 pt-2">
-                <Button variant="outline" className="flex-1 text-xs" onClick={() => router.push("/doctor/queue")}>
-                  Return to Queue
-                </Button>
-                <Button className="flex-1 text-xs gap-1.5" onClick={() => setRequestModalOpen(true)}>
-                  <RefreshCw className="h-3.5 w-3.5" /> Request Extension
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Access Request Modal */}

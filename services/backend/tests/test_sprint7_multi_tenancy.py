@@ -25,6 +25,7 @@ from app.models.department import Department
 from app.models.encounter import ClinicalEncounter
 from app.models.facility import Facility
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.queue import TriageQueueEntry
 from app.models.staff import Practitioner
 from app.models.user import User
@@ -178,6 +179,8 @@ async def setup_test_db():
             gender="Female",
         )
         session.add_all([pat1, pat2])
+        session.add(Profile(id=PATIENT_1_ID, display_name="Ali Raza", role="patient"))
+        session.add(Profile(id=DOC_RAZI_USER_ID, display_name="Dr. Razi", role="doctor"))
         await session.commit()
 
     yield
@@ -395,7 +398,8 @@ async def test_cross_facility_encounter_consent_boundary(client: AsyncClient):
 
     # 1. Doctor at Razi attempts to fetch encounter directly WITHOUT consent -> 403 Forbidden
     unauthorized_resp = await client.get(
-        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}"
+        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}",
+        headers={"X-Physician-Id": str(DOC_RAZI_USER_ID)},
     )
     assert unauthorized_resp.status_code == 403
     assert "No active consent session found" in unauthorized_resp.json()["detail"]
@@ -403,6 +407,7 @@ async def test_cross_facility_encounter_consent_boundary(client: AsyncClient):
     # 2. Patient grants 24h consent to Dr. Razi at Razi Hospital
     grant_resp = await client.post(
         "/api/v1/consent/grant",
+        headers={"X-Patient-Id": str(PATIENT_1_ID)},
         json={
             "patient_id": str(PATIENT_1_ID),
             "physician_id": str(DOC_RAZI_USER_ID),
@@ -413,7 +418,8 @@ async def test_cross_facility_encounter_consent_boundary(client: AsyncClient):
 
     # 3. Doctor at Razi can now stream/view the historical PIMS encounter -> 200 OK
     authorized_resp = await client.get(
-        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}"
+        f"/api/v1/encounters/{enc_id}?physician_id={DOC_RAZI_USER_ID}",
+        headers={"X-Physician-Id": str(DOC_RAZI_USER_ID)},
     )
     assert authorized_resp.status_code == 200
     enc_data = authorized_resp.json()

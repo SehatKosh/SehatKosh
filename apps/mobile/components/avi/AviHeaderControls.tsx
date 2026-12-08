@@ -1,93 +1,94 @@
 import React, { useState } from "react";
 import {
+  Alert,
+  FlatList,
   Modal,
+  Pressable,
   StyleSheet,
   Text,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   View,
 } from "react-native";
+import Animated, { SlideInLeft } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  ChevronDown,
-  MessageSquarePlus,
-  Server,
+  MessageCircle,
+  PanelLeft,
+  SquarePen,
   Trash2,
   X,
 } from "lucide-react-native";
 import { useTheme } from "../../context/ThemeContext";
 import { AviHealthResponse } from "../../services/aviClient";
-import { ServerConfigModal } from "./ServerConfigModal";
+import { ChatSession, formatSessionTime } from "../../services/chatSessions";
+
+const AnimatedView = Animated.View as any;
+const ICON_STROKE = 2;
 
 interface AviHeaderControlsProps {
   health: AviHealthResponse;
   onRefreshHealth: () => void;
   isCheckingHealth: boolean;
+  sessions: ChatSession[];
+  activeSessionId: string | null;
   onNewChat: () => void;
-  onClearHistory: () => void;
+  onSelectSession: (id: string) => void;
+  onDeleteSession: (id: string) => void;
 }
 
 export function AviHeaderControls({
   health,
   onRefreshHealth,
   isCheckingHealth,
+  sessions,
+  activeSessionId,
   onNewChat,
-  onClearHistory,
+  onSelectSession,
+  onDeleteSession,
 }: AviHeaderControlsProps) {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Modals state
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
+  const statusColor =
+    health.status === "ready"
+      ? "#10B981"
+      : health.status === "loading"
+      ? "#F59E0B"
+      : health.status === "unavailable"
+      ? "#FB923C"
+      : "#EF4444";
+  const statusLabel =
+    health.status === "ready" ? "Online" : health.status === "loading" ? "Connecting" : "Offline";
 
-  const openServerConfig = () => {
-    setMenuOpen(false);
-    setConfigOpen(true);
-  };
+  const iconBtnStyle = [
+    styles.iconBtn,
+    { backgroundColor: isDark ? "rgba(255,255,255,0.06)" : "#F1F5F9", borderColor: colors.border },
+  ];
 
-  const getStatusColor = () => {
-    switch (health.status) {
-      case "ready":
-        return "#10B981";
-      case "loading":
-        return "#F59E0B";
-      case "unavailable":
-        return "#FB923C";
-      default:
-        return "#EF4444";
-    }
-  };
+  const confirmDelete = (session: ChatSession) =>
+    Alert.alert("Delete chat?", `"${session.title}" will be removed.`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: () => onDeleteSession(session.id) },
+    ]);
 
   return (
     <>
-      {/* ── 2-Element Top Header: Menu on Left, Status Pill in Center, Right EMPTY ── */}
+      {/* ── Header: chats · status · new chat ─────────────────────────── */}
       <View style={styles.headerBar}>
-        {/* Left: 44x44px Menu Button */}
         <TouchableOpacity
-          accessibilityLabel="Open Assistant Menu"
-          onPress={() => setMenuOpen(true)}
+          accessibilityLabel="Open chats"
+          onPress={() => setDrawerOpen(true)}
           activeOpacity={0.7}
-          style={styles.touchTarget44}
+          style={iconBtnStyle}
         >
-          <View style={styles.hamburgerIcon}>
-            <View
-              style={[
-                styles.hamburgerBar,
-                { backgroundColor: colors.textPrimary, width: 20 },
-              ]}
-            />
-            <View
-              style={[
-                styles.hamburgerBar,
-                { backgroundColor: colors.textPrimary, width: 14 },
-              ]}
-            />
-          </View>
+          <PanelLeft size={20} color={colors.textPrimary} strokeWidth={ICON_STROKE} />
         </TouchableOpacity>
 
-        {/* Center: Clean Status Pill (● Avi MedGemma) */}
         <TouchableOpacity
-          accessibilityLabel="Server Status and Config"
-          onPress={openServerConfig}
+          accessibilityLabel={`Avi is ${statusLabel}. Tap to reconnect.`}
+          onPress={onRefreshHealth}
+          disabled={isCheckingHealth}
           activeOpacity={0.7}
           style={[
             styles.modelPill,
@@ -97,176 +98,140 @@ export function AviHeaderControls({
             },
           ]}
         >
-          <View
-            style={[
-              styles.statusDot,
-              { backgroundColor: getStatusColor() },
-            ]}
-          />
-          <Text
-            style={[
-              styles.modelPillText,
-              { color: colors.textPrimary },
-            ]}
-          >
-            Avi MedGemma
-          </Text>
-          <ChevronDown size={14} color={colors.textSecondary} />
+          <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+          <Text style={[styles.modelPillText, { color: colors.textPrimary }]}>Avi</Text>
+          <Text style={[styles.modelPillSub, { color: colors.textSecondary }]}>{statusLabel}</Text>
         </TouchableOpacity>
 
-        {/* Right: EMPTY 44px spacer for optical symmetry */}
-        <View style={styles.touchTarget44} />
+        <TouchableOpacity
+          accessibilityLabel="New chat"
+          onPress={onNewChat}
+          activeOpacity={0.7}
+          style={iconBtnStyle}
+        >
+          <SquarePen size={19} color={colors.textPrimary} strokeWidth={ICON_STROKE} />
+        </TouchableOpacity>
       </View>
 
-      {/* ── Unmountable Menu Modal (Renders null when closed) ────────────────── */}
-      {menuOpen && (
-        <Modal
-          visible={menuOpen}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setMenuOpen(false)}
+      {/* ── Chats Drawer ──────────────────────────────────────────────── */}
+      <Modal
+        visible={drawerOpen}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setDrawerOpen(false)}
+      >
+        <View
+          style={styles.drawerRoot}
+          importantForAccessibility={drawerOpen ? "auto" : "no-hide-descendants"}
+          accessibilityElementsHidden={!drawerOpen}
         >
-          <TouchableWithoutFeedback onPress={() => setMenuOpen(false)}>
-            <View style={styles.backdrop}>
-              <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
-                <View
-                  style={[
-                    styles.menuCard,
-                    {
-                      backgroundColor: colors.surfaceElevated,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                >
-                  {/* Menu Header */}
-                  <View style={styles.menuHeaderRow}>
-                    <Text
-                      style={[
-                        styles.menuTitle,
-                        { color: colors.textPrimary },
-                      ]}
-                    >
-                      Avi Assistant
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => setMenuOpen(false)}
-                      activeOpacity={0.7}
-                      style={[
-                        styles.closeBtn,
-                        { backgroundColor: isDark ? "#1E293B" : "#F1F5F9" },
-                      ]}
-                    >
-                      <X size={16} color={colors.textSecondary} />
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Actions */}
-                  <View style={styles.menuActions}>
-                    {/* (1) New Conversation */}
-                    <TouchableOpacity
-                      onPress={() => {
-                        setMenuOpen(false);
-                        onNewChat();
-                      }}
-                      activeOpacity={0.7}
-                      style={[
-                        styles.menuActionItem,
-                        {
-                          backgroundColor: isDark ? "#141822" : "#F8FAFC",
-                          borderColor: colors.border,
-                        },
-                      ]}
-                    >
-                      <MessageSquarePlus size={18} color="#38BDF8" />
-                      <Text
-                        style={[
-                          styles.menuActionText,
-                          { color: colors.textPrimary },
-                        ]}
-                      >
-                        New Conversation
-                      </Text>
-                    </TouchableOpacity>
-
-                    {/* (2) Avi Server IP Config */}
-                    <TouchableOpacity
-                      onPress={openServerConfig}
-                      activeOpacity={0.7}
-                      style={[
-                        styles.menuActionItem,
-                        {
-                          backgroundColor: isDark ? "#141822" : "#F8FAFC",
-                          borderColor: colors.border,
-                        },
-                      ]}
-                    >
-                      <Server size={18} color="#10B981" />
-                      <View style={styles.menuActionMeta}>
-                        <Text
-                          style={[
-                            styles.menuActionText,
-                            { color: colors.textPrimary },
-                          ]}
-                        >
-                          Avi & Scribe Server Config
-                        </Text>
-                        <Text
-                          style={[
-                            styles.menuActionSub,
-                            { color: colors.textSecondary },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {health.status === "ready"
-                            ? "Connected (RTX 4000 Ada)"
-                            : "Offline / Switch IP"}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-
-                    {/* (3) Clear Chat History */}
-                    <TouchableOpacity
-                      onPress={() => {
-                        setMenuOpen(false);
-                        onClearHistory();
-                      }}
-                      activeOpacity={0.7}
-                      style={[
-                        styles.menuActionItem,
-                        {
-                          backgroundColor: isDark
-                            ? "rgba(239, 68, 68, 0.12)"
-                            : "#FEF2F2",
-                          borderColor: isDark
-                            ? "rgba(239, 68, 68, 0.3)"
-                            : "#FECDD3",
-                        },
-                      ]}
-                    >
-                      <Trash2 size={18} color="#EF4444" />
-                      <Text
-                        style={[
-                          styles.menuActionText,
-                          { color: "#EF4444" },
-                        ]}
-                      >
-                        Clear Chat History
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              </TouchableWithoutFeedback>
+          <AnimatedView
+            entering={SlideInLeft.duration(240)}
+            style={[
+              styles.drawer,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                paddingTop: insets.top + 12,
+                paddingBottom: Math.max(insets.bottom, 12) + 8,
+              },
+            ]}
+          >
+            <View style={styles.drawerHeader}>
+              <Text style={[styles.drawerTitle, { color: colors.textPrimary }]}>Chats</Text>
+              <TouchableOpacity
+                accessibilityLabel="Close"
+                onPress={() => setDrawerOpen(false)}
+                activeOpacity={0.7}
+                hitSlop={8}
+                style={iconBtnStyle}
+              >
+                <X size={18} color={colors.textSecondary} strokeWidth={ICON_STROKE} />
+              </TouchableOpacity>
             </View>
-          </TouchableWithoutFeedback>
-        </Modal>
-      )}
 
-      {/* ── Unmountable Server IP Config Modal (Avi + Scribe OCR + API Key) ── */}
-      <ServerConfigModal
-        visible={configOpen}
-        onClose={() => setConfigOpen(false)}
-        onSaved={onRefreshHealth}
-      />
+            <TouchableOpacity
+              onPress={() => {
+                setDrawerOpen(false);
+                onNewChat();
+              }}
+              activeOpacity={0.8}
+              style={styles.newChatBtn}
+            >
+              <SquarePen size={18} color="#FFFFFF" strokeWidth={ICON_STROKE} />
+              <Text style={styles.newChatText}>New chat</Text>
+            </TouchableOpacity>
+
+            {sessions.length > 0 && (
+              <Text style={[styles.sectionLabel, { color: colors.textMuted }]}>Recent</Text>
+            )}
+
+            <FlatList
+              data={sessions}
+              keyExtractor={(s) => s.id}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 2 }}
+              ListEmptyComponent={
+                <View style={styles.empty}>
+                  <MessageCircle size={26} color={colors.textMuted} strokeWidth={1.75} />
+                  <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+                    Your chats will show up here.
+                  </Text>
+                </View>
+              }
+              renderItem={({ item }) => {
+                const active = item.id === activeSessionId;
+                return (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setDrawerOpen(false);
+                      onSelectSession(item.id);
+                    }}
+                    onLongPress={() => confirmDelete(item)}
+                    activeOpacity={0.7}
+                    style={[
+                      styles.sessionRow,
+                      active && {
+                        backgroundColor: isDark ? "rgba(56,189,248,0.12)" : "#E0F2FE",
+                      },
+                    ]}
+                  >
+                    <View style={styles.sessionMeta}>
+                      <Text
+                        style={[
+                          styles.sessionTitle,
+                          { color: colors.textPrimary, fontWeight: active ? "700" : "600" },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {item.title}
+                      </Text>
+                      <Text style={[styles.sessionTime, { color: colors.textMuted }]}>
+                        {formatSessionTime(item.updatedAt)}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      accessibilityLabel={`Delete ${item.title}`}
+                      onPress={() => confirmDelete(item)}
+                      hitSlop={10}
+                      style={styles.deleteBtn}
+                    >
+                      <Trash2 size={16} color={colors.textMuted} strokeWidth={ICON_STROKE} />
+                    </TouchableOpacity>
+                  </TouchableOpacity>
+                );
+              }}
+            />
+          </AnimatedView>
+          <Pressable
+            style={styles.drawerBackdrop}
+            onPress={() => setDrawerOpen(false)}
+            accessibilityLabel="Close chats"
+          />
+        </View>
+      </Modal>
     </>
   );
 }
@@ -277,22 +242,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 8,
     zIndex: 10,
   },
-  touchTarget44: {
-    width: 44,
-    height: 44,
+  iconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-  },
-  hamburgerIcon: {
-    gap: 6,
-    justifyContent: "center",
-  },
-  hamburgerBar: {
-    height: 2.2,
-    borderRadius: 2,
   },
   modelPill: {
     flexDirection: "row",
@@ -303,177 +262,60 @@ const styles = StyleSheet.create({
     borderRadius: 9999,
     borderWidth: 1,
   },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  modelPillText: {
-    fontSize: 14,
-    fontWeight: "600",
-    letterSpacing: -0.2,
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.65)",
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 20,
-  },
-  menuCard: {
-    width: "100%",
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
+  modelPillText: { fontSize: 14, fontWeight: "700", letterSpacing: -0.2 },
+  modelPillSub: { fontSize: 12, fontWeight: "500" },
+  drawerRoot: { flex: 1, flexDirection: "row" },
+  drawer: {
+    width: "82%",
     maxWidth: 340,
-    borderRadius: 24,
-    borderWidth: 1,
-    padding: 20,
-    gap: 16,
+    borderRightWidth: 1,
+    paddingHorizontal: 14,
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 6 },
+    shadowOffset: { width: 4, height: 0 },
     shadowOpacity: 0.3,
     shadowRadius: 16,
-    elevation: 20,
+    elevation: 24,
   },
-  menuHeaderRow: {
+  drawerBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)" },
+  drawerHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    marginBottom: 14,
+    paddingHorizontal: 4,
   },
-  menuTitle: {
-    fontSize: 17,
-    fontWeight: "700",
-  },
-  closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  menuActions: {
-    gap: 10,
-  },
-  menuActionItem: {
+  drawerTitle: { fontSize: 22, fontWeight: "700", letterSpacing: -0.4 },
+  newChatBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: 16,
-    borderWidth: 1,
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#0284C7",
+    borderRadius: 14,
+    paddingVertical: 12,
+    marginBottom: 18,
   },
-  menuActionMeta: {
-    flex: 1,
-  },
-  menuActionText: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  menuActionSub: {
+  newChatText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  sectionLabel: {
     fontSize: 11,
-    marginTop: 2,
+    fontWeight: "700",
+    letterSpacing: 0.8,
+    textTransform: "uppercase",
+    marginBottom: 6,
+    paddingHorizontal: 10,
   },
-  configModalCard: {
-    width: "100%",
-    maxWidth: 360,
-    borderRadius: 26,
-    borderWidth: 1,
-    padding: 22,
-    gap: 14,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
-    shadowRadius: 20,
-    elevation: 24,
-  },
-  configHeaderTitleRow: {
+  sessionRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-  },
-  healthReadoutBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 11,
     borderRadius: 12,
-    borderWidth: 1,
   },
-  healthReadoutText: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  inputGroup: {
-    gap: 6,
-  },
-  inputLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  endpointInput: {
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 13,
-    fontFamily: "monospace",
-  },
-  testBanner: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  testSuccess: {
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
-  },
-  testFail: {
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
-  },
-  testBannerText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  modalActionRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    marginTop: 6,
-  },
-  secondaryBtn: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    paddingVertical: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  secondaryBtnText: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  primaryBtn: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: "#3B82F6",
-  },
-  primaryBtnText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#FFFFFF",
-  },
-  resetDefaultLink: {
-    alignSelf: "center",
-    marginTop: 4,
-  },
-  resetDefaultText: {
-    fontSize: 12,
-    fontWeight: "500",
-  },
+  sessionMeta: { flex: 1, marginRight: 8 },
+  sessionTitle: { fontSize: 14 },
+  sessionTime: { fontSize: 11.5, marginTop: 2 },
+  deleteBtn: { width: 30, height: 30, alignItems: "center", justifyContent: "center" },
+  empty: { alignItems: "center", gap: 8, paddingTop: 40 },
+  emptyText: { fontSize: 13 },
 });

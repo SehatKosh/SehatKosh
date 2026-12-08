@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { MOCK_HOSPITAL_STAFF, type HospitalStaff } from "@/lib/mockData";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 // Super Admin view of the roster — read-only with limited controls
 // Full management is in /hospital-admin/roster
 
@@ -49,7 +50,7 @@ export default function AdminRosterPage() {
           <div className="h-8 w-8 rounded-lg bg-violet-100 flex items-center justify-center">
             <Users className="h-4 w-4 text-violet-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Platform Staff Overview</h1>
+          <h1 className="text-xl font-bold text-foreground">Platform Staff Overview<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">Super Admin view · Full staff management available in Hospital Admin portal</p>
       </div>

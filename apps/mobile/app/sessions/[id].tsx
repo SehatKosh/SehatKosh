@@ -16,6 +16,7 @@ import {
   Alert,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -27,6 +28,9 @@ import {
   getEncounterById,
 } from "../../services/mockRecords";
 import { useTheme } from "../../context/ThemeContext";
+import { usePatient } from "../../context/PatientContext";
+import { findLocalRecord } from "../../services/localRecords";
+import { SharedBadge, SyncStateBadge } from "../../components/RecordSyncBadges";
 
 const SOAP_CONFIG = [
   {
@@ -69,13 +73,45 @@ export default function SessionDetailScreen() {
   const { colors, isDark } = useTheme();
   const topPadding = Math.max(insets.top, 16) + 8;
 
-  const [encounter, setEncounter] = useState<ClinicalEncounter | undefined>(() =>
+  const { encounters, setRecordShared, setDoctorShared } = usePatient();
+  const localRecord = id ? findLocalRecord(encounters, id) : undefined;
+  const [fetched, setFetched] = useState<ClinicalEncounter | undefined>(() =>
     id ? getEncounterById(id) : undefined
   );
-  const [loading, setLoading] = useState(!encounter && Boolean(id));
+  const encounter: ClinicalEncounter | undefined = localRecord ?? fetched;
+  const setEncounter = setFetched;
+  const [loading, setLoading] = useState(!encounter && Boolean(id) && !id?.startsWith("local-"));
+
+  const toggleShare = (next: boolean) => {
+    if (!localRecord) return;
+    if (!next) {
+      setRecordShared(localRecord.id, false);
+      return;
+    }
+    Alert.alert(
+      "Share this record?",
+      "It will be uploaded to the SehatKosh server so doctors you approve can see it.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Share", onPress: () => setRecordShared(localRecord.id, true) },
+      ]
+    );
+  };
+
+  const shareDoctor = () => {
+    if (!localRecord) return;
+    Alert.alert(
+      `Share all records from ${localRecord.doctor}?`,
+      "Every record from this doctor will be uploaded when the server is reachable.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Share all", onPress: () => setDoctorShared(localRecord.doctor, true) },
+      ]
+    );
+  };
 
   useEffect(() => {
-    if (!encounter && id) {
+    if (!encounter && id && !id.startsWith("local-")) {
       setLoading(true);
       getEncounterDetails(id)
         .then(setEncounter)
@@ -172,11 +208,45 @@ export default function SessionDetailScreen() {
           {encounter.doctor}
         </Text>
         <Text style={[styles.facilitySub, { color: colors.textSecondary }]}>
-          {encounter.facility} · {encounter.specialty}
+          {[encounter.facility, encounter.specialty].filter(Boolean).join(" · ")}
         </Text>
         <Text style={[styles.dateSub, { color: colors.textMuted }]}>
           {encounter.date}
         </Text>
+
+        {/* ── Sync & Sharing ───────────────────────────────── */}
+        {localRecord && (
+          <View
+            style={[
+              styles.shareCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.shareBadges}>
+              <SyncStateBadge state={localRecord.syncState} />
+              <SharedBadge shared={localRecord.shared} />
+            </View>
+            <View style={styles.shareRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.shareTitle, { color: colors.textPrimary }]}>
+                  Share this record
+                </Text>
+                <Text style={[styles.shareSub, { color: colors.textSecondary }]}>
+                  {localRecord.shared
+                    ? "Uploaded (or queued) to the server."
+                    : "Off: stays on this phone only."}
+                </Text>
+              </View>
+              <Switch value={localRecord.shared} onValueChange={toggleShare} />
+            </View>
+            {localRecord.syncState === "failed" && localRecord.lastError ? (
+              <Text style={styles.shareError}>Last error: {localRecord.lastError}</Text>
+            ) : null}
+            <TouchableOpacity onPress={shareDoctor} style={styles.shareDoctorBtn}>
+              <Text style={styles.shareDoctorText}>Share all from this doctor</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* ── SOAP Note Card ───────────────────────────────── */}
         <View
@@ -523,9 +593,9 @@ export default function SessionDetailScreen() {
         <TouchableOpacity
           onPress={() =>
             Alert.alert(
-              "Export HL7 FHIR Standard",
-              `Preparing encounter ${id} as an HL7 FHIR R4 JSON bundle compatible with hospital EHR systems.`,
-              [{ text: "Cancel" }, { text: "Export & Share" }]
+              "Download Record",
+              "We'll prepare a copy of this visit that you can share with any hospital.",
+              [{ text: "Cancel", style: "cancel" }, { text: "Download" }]
             )
           }
           activeOpacity={0.7}
@@ -539,7 +609,7 @@ export default function SessionDetailScreen() {
         >
           <FileCode2 size={18} color="#0284C7" />
           <Text style={styles.exportBtnText}>
-            Export HL7 FHIR Standard (JSON)
+            Download Record
           </Text>
         </TouchableOpacity>
       </ScrollView>
@@ -548,6 +618,14 @@ export default function SessionDetailScreen() {
 }
 
 const styles = StyleSheet.create({
+  shareCard: { borderRadius: 16, borderWidth: 1, padding: 14, marginTop: 14, gap: 10 },
+  shareBadges: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  shareRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  shareTitle: { fontSize: 14, fontWeight: "700" },
+  shareSub: { fontSize: 12, marginTop: 2 },
+  shareError: { fontSize: 11, color: "#B91C1C" },
+  shareDoctorBtn: { alignSelf: "flex-start", paddingVertical: 4 },
+  shareDoctorText: { fontSize: 12, fontWeight: "700", color: "#0284C7" },
   root: {
     flex: 1,
   },

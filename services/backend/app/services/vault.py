@@ -97,7 +97,8 @@ async def upload_attachment_to_vault(
 ) -> bool:
     """
     Uploads file to the S3 binary vault (sehatkosh-vault).
-    Gracefully degrades to mock storage during offline testing if S3/LocalStack is down.
+    Returns False if S3/LocalStack is unreachable so callers never record an object
+    that was not stored.
     """
     bucket = getattr(settings, "S3_VAULT_BUCKET", "sehatkosh-vault")
     try:
@@ -123,11 +124,11 @@ async def upload_attachment_to_vault(
         return True
     except (BotoCoreError, ClientError, Exception) as exc:
         logger.warning(
-            "S3 vault upload failed or LocalStack unreachable (%s). Mapped to mock key: %s",
+            "S3 vault upload failed or LocalStack unreachable (%s). Not stored: %s",
             exc,
             s3_key,
         )
-        return True
+        return False
 
 
 def generate_presigned_download_url(

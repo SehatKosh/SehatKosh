@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { User, X, CheckCircle2, AlertTriangle, Phone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { createPatient, searchPatientByCnic } from "@/lib/api-client";
 
 interface NewPatientModalProps {
   open: boolean;
@@ -48,6 +49,8 @@ export function NewPatientModal({ open, onClose, onEnrolled }: NewPatientModalPr
   });
   const [step, setStep] = useState<1 | 2>(1);
   const [errors, setErrors] = useState<Partial<Record<keyof NewPatientForm, string>>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
 
   const set = (key: keyof NewPatientForm, value: string) => {
     setForm((f) => ({ ...f, [key]: value }));
@@ -58,8 +61,10 @@ export function NewPatientModal({ open, onClose, onEnrolled }: NewPatientModalPr
     const newErrors: typeof errors = {};
     if (!form.fullName.trim()) newErrors.fullName = "Full name is required";
     if (!form.cnic.trim()) newErrors.cnic = "CNIC is required";
+    else if (!/^\d{5}-?\d{7}-?\d$/.test(form.cnic.trim())) newErrors.cnic = "CNIC must be 13 digits, e.g. 42101-1234567-1";
     if (!form.phone.trim()) newErrors.phone = "Phone number is required";
     if (!form.dateOfBirth) newErrors.dateOfBirth = "Date of birth is required";
+    else if (new Date(form.dateOfBirth) > new Date()) newErrors.dateOfBirth = "Date of birth cannot be in the future";
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -68,9 +73,37 @@ export function NewPatientModal({ open, onClose, onEnrolled }: NewPatientModalPr
     if (validateStep1()) setStep(2);
   };
 
-  const handleSubmit = () => {
-    const mrn = generateMRN();
-    onEnrolled(form.fullName, mrn);
+  const handleSubmit = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setSubmitError("");
+    try {
+      const d = form.cnic.replace(/\D/g, "");
+      const cnic = `${d.slice(0, 5)}-${d.slice(5, 12)}-${d.slice(12)}`;
+      const existing = await searchPatientByCnic(cnic).catch(() => null);
+      if (existing) {
+        setSubmitError(`A patient with this CNIC is already registered (MRN ${existing.mrn}).`);
+        return;
+      }
+      const phone = form.phone.replace(/\D/g, "");
+      const created = await createPatient({
+        mrn: generateMRN(),
+        cnic,
+        cnic_masked: `${d.slice(0, 5)}-*****${d.slice(10, 12)}-${d.slice(12)}`,
+        phone_masked: `${phone.slice(0, 4)}-***${phone.slice(-4)}`,
+        blood_group: form.bloodGroup,
+        full_name: form.fullName.trim(),
+        age: Math.max(0, Math.floor((Date.now() - new Date(form.dateOfBirth).getTime()) / 31557600000)),
+        gender: form.gender,
+        allergies: form.knownAllergies.split(",").map((a) => a.trim()).filter(Boolean),
+      });
+      onEnrolled(form.fullName, created.mrn);
+    } catch (err: any) {
+      setSubmitError(err?.message || "Enrollment failed. Patient was not registered.");
+      return;
+    } finally {
+      setSubmitting(false);
+    }
     // Reset
     setForm({
       fullName: "", cnic: "", phone: "", dateOfBirth: "", gender: "Male",
@@ -288,6 +321,9 @@ export function NewPatientModal({ open, onClose, onEnrolled }: NewPatientModalPr
           )}
         </div>
 
+        {submitError && (
+          <p role="alert" className="mx-6 mb-3 text-xs text-red-600">{submitError}</p>
+        )}
         {/* Footer buttons */}
         <div className="px-6 pb-6 flex gap-3">
           {step === 1 ? (
@@ -301,7 +337,7 @@ export function NewPatientModal({ open, onClose, onEnrolled }: NewPatientModalPr
             </>
           ) : (
             <>
-              <Button className="flex-1 gap-2 bg-emerald-600 hover:bg-emerald-700" onClick={handleSubmit} id="new-patient-enroll">
+              <Button className="flex-1 gap-2 bg-emerald-600 hover:bg-emerald-700" onClick={handleSubmit} disabled={submitting} id="new-patient-enroll">
                 <CheckCircle2 className="h-4 w-4" />
                 Enroll Patient
               </Button>

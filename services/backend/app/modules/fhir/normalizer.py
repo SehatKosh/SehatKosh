@@ -61,8 +61,8 @@ SNOMED_LOOKUP: Dict[str, tuple[str, str]] = {
     "cipro": ("372840008", "Ciprofloxacin"),
     "azithromycin": ("372694001", "Azithromycin"),
     "zithromax": ("372694001", "Azithromycin"),
-    "metronidazole": ("372567009", "Metronidazole"),
-    "flagyl": ("372567009", "Metronidazole"),
+    "metronidazole": ("372602008", "Metronidazole"),
+    "flagyl": ("372602008", "Metronidazole"),
     "doxycycline": ("372478003", "Doxycycline"),
     "clarithromycin": ("372741000", "Clarithromycin"),
     # Analgesics / antipyretics
@@ -106,7 +106,8 @@ SNOMED_LOOKUP: Dict[str, tuple[str, str]] = {
     "glibenclamide": ("384978004", "Glibenclamide"),
     "insulin": ("325072002", "Insulin"),
     # Vitamins / supplements
-    "vitamin c": ("372826007", "Ascorbic acid"),
+    "vitamin c": ("43706004", "Ascorbic acid"),
+    "ascorbic acid": ("43706004", "Ascorbic acid"),
     "vitamin d": ("430176006", "Vitamin D"),
     "calcium": ("387406002", "Calcium carbonate"),
     "iron": ("387402000", "Ferrous sulfate"),
@@ -133,7 +134,7 @@ MEDICATION_KEYS = {
 # Each entry: (regex_pattern, frequency, period, period_unit)
 FREQUENCY_PATTERNS: List[tuple[str, int, float, str]] = [
     # TDS / TID / three times a day
-    (r"\bTDS\b|\bTID\b|\b3\s*times?\s+(?:a\s+)?day\b|\bthree\s+times?\s+(?:a\s+)?day\b|\b1[-–]0[-–]1\b",
+    (r"\bTDS\b|\bTID\b|\b3\s*times?\s+(?:a\s+)?day\b|\bthree\s+times?\s+(?:a\s+)?day\b|(?<![-–])\b1[-–]1[-–]1\b(?![-–])",
      3, 1.0, "d"),
     # QID / four times a day
     (r"\bQID\b|\b4\s*times?\s+(?:a\s+)?day\b|\bfour\s+times?\s+(?:a\s+)?day\b|\b1[-–]1[-–]1[-–]1\b",
@@ -144,18 +145,23 @@ FREQUENCY_PATTERNS: List[tuple[str, int, float, str]] = [
     # OD / QD / once daily
     (r"\bOD\b|\bQD\b|\bonce\s+(?:a\s+)?daily\b|\bonce\s+(?:a\s+)?day\b|\bonce\s+daily\b",
      1, 1.0, "d"),
-    # SOS / PRN — only fallback; map to once daily
-    (r"\bSOS\b|\bPRN\b|\bas\s+needed\b",
-     1, 1.0, "d"),
     # Weekly
     (r"\bonce\s+(?:a\s+)?week\b|\bweekly\b|\bOW\b",
      1, 1.0, "wk"),
 ]
 
 
+PRN_PATTERN = re.compile(r"\bSOS\b|\bPRN\b|\bas\s+needed\b", re.IGNORECASE)
+
+
+def _is_prn(text: str) -> bool:
+    """True when the instruction is as-needed (SOS / PRN) — no fixed schedule."""
+    return bool(text and PRN_PATTERN.search(text))
+
+
 def _parse_frequency(text: str) -> tuple[Optional[int], Optional[float], Optional[str]]:
     """Return (frequency, period, periodUnit) from a free-text string."""
-    if not text:
+    if not text or _is_prn(text):
         return None, None, None
     for pattern, freq, period, unit in FREQUENCY_PATTERNS:
         if re.search(pattern, text, re.IGNORECASE):
@@ -264,6 +270,7 @@ def _parse_raw_text(raw_text: str) -> List[Dict[str, Any]]:
                 "frequency": frequency,
                 "period": period,
                 "period_unit": period_unit,
+                "asNeededBoolean": _is_prn(freq_text),
                 "duration": duration,
                 "snomed_code": snomed_code,
                 "snomed_display": snomed_display,
@@ -297,6 +304,7 @@ def _normalise_medication_dict(med: Any) -> Optional[Dict[str, Any]]:
             "frequency": None,
             "period": None,
             "period_unit": None,
+            "asNeededBoolean": False,
             "duration": "",
             "snomed_code": snomed_code,
             "snomed_display": snomed_display,
@@ -349,6 +357,7 @@ def _normalise_medication_dict(med: Any) -> Optional[Dict[str, Any]]:
         "frequency": frequency,
         "period": period,
         "period_unit": period_unit,
+        "asNeededBoolean": _is_prn(frequency_text),
         "duration": duration,
         "snomed_code": snomed_code,
         "snomed_display": snomed_display,

@@ -1,7 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,6 +23,13 @@ import {
   X,
 } from "lucide-react-native";
 import { useTheme } from "../../context/ThemeContext";
+import {
+  BackendHealthResult,
+  checkBackendHealth,
+  getApiBaseUrl,
+  resetApiBaseUrl,
+  setApiBaseUrl,
+} from "../../services/apiClient";
 import {
   AviHealthResponse,
   checkAviHealth,
@@ -50,6 +61,7 @@ export function ServerConfigModal({
   const [aviUrl, setAviUrl] = useState("");
   const [scribeUrl, setScribeUrl] = useState("");
   const [scribeKey, setScribeKey] = useState("");
+  const [apiUrl, setApiUrl] = useState("");
 
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,33 +70,43 @@ export function ServerConfigModal({
   );
   const [scribeTestResult, setScribeTestResult] =
     useState<ScribeHealthResult | null>(null);
+  const [apiTestResult, setApiTestResult] =
+    useState<BackendHealthResult | null>(null);
 
   useEffect(() => {
     if (!visible) return;
     let active = true;
     (async () => {
-      const [currentAvi, currentScribe] = await Promise.all([
+      const [currentAvi, currentScribe, currentApi] = await Promise.all([
         getAviBaseUrl(),
         getScribeConfig(),
+        getApiBaseUrl(),
       ]);
       if (!active) return;
       setAviUrl(currentAvi);
       setScribeUrl(currentScribe.baseUrl);
       setScribeKey(currentScribe.apiKey);
+      setApiUrl(currentApi);
       setAviTestResult(null);
       setScribeTestResult(null);
+      setApiTestResult(null);
     })();
     return () => {
       active = false;
     };
   }, [visible]);
 
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scrollToResultsRef = useRef(false);
+
   const handleTestBoth = async () => {
+    Keyboard.dismiss();
     setTesting(true);
     setAviTestResult(null);
     setScribeTestResult(null);
+    setApiTestResult(null);
     try {
-      const [aviRes, scribeRes] = await Promise.all([
+      const [aviRes, scribeRes, apiRes] = await Promise.all([
         aviUrl.trim()
           ? checkAviHealth(aviUrl.trim())
           : Promise.resolve<AviHealthResponse>({
@@ -98,9 +120,17 @@ export function ServerConfigModal({
               warmingUp: false,
               message: "Scribe URL not specified",
             }),
+        apiUrl.trim()
+          ? checkBackendHealth(apiUrl.trim())
+          : Promise.resolve<BackendHealthResult>({
+              ready: false,
+              message: "Backend API URL not specified",
+            }),
       ]);
       setAviTestResult(aviRes);
       setScribeTestResult(scribeRes);
+      scrollToResultsRef.current = true;
+      setApiTestResult(apiRes);
     } finally {
       setTesting(false);
     }
@@ -114,6 +144,7 @@ export function ServerConfigModal({
         scribeUrl.trim()
           ? setScribeConfig(scribeUrl, scribeKey)
           : Promise.resolve(),
+        apiUrl.trim() ? setApiBaseUrl(apiUrl) : Promise.resolve(),
       ]);
       onClose();
       onSaved?.();
@@ -122,16 +153,25 @@ export function ServerConfigModal({
     }
   };
 
+  const confirmReset = () => {
+    Alert.alert("Reset to defaults?", "This replaces all server URLs and the scanner key with the defaults.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Reset", style: "destructive", onPress: () => void handleReset() },
+    ]);
+  };
+
   const handleReset = async () => {
     setSaving(true);
     try {
-      const [defAvi, defScribe] = await Promise.all([
+      const [defAvi, defScribe, defApi] = await Promise.all([
         resetAviBaseUrl(),
         resetScribeConfig(),
+        resetApiBaseUrl(),
       ]);
       setAviUrl(defAvi);
       setScribeUrl(defScribe.baseUrl);
       setScribeKey(defScribe.apiKey);
+      setApiUrl(defApi);
       onClose();
       onSaved?.();
     } finally {
@@ -148,6 +188,12 @@ export function ServerConfigModal({
       animationType="fade"
       onRequestClose={onClose}
     >
+      {/* Modal windows don't get adjustResize on Android, so pad on both platforms
+          to keep Test / Save above the keyboard. */}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
       <TouchableWithoutFeedback onPress={onClose}>
         <View style={styles.backdrop}>
           <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
@@ -164,7 +210,7 @@ export function ServerConfigModal({
                 <View style={styles.headerTitleRow}>
                   <Server size={18} color="#3B82F6" />
                   <Text style={[styles.title, { color: colors.textPrimary }]}>
-                    Lab AI & Scribe Server Config
+                    Server Connection
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -180,13 +226,19 @@ export function ServerConfigModal({
               </View>
 
               <ScrollView
+                ref={scrollRef}
+                onContentSizeChange={() => {
+                  if (scrollToResultsRef.current) {
+                    scrollToResultsRef.current = false;
+                    scrollRef.current?.scrollToEnd({ animated: true });
+                  }
+                }}
                 style={styles.scrollBody}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
               >
                 <Text style={[styles.helperText, { color: colors.textSecondary }]}>
-                  Configure campus Wi-Fi or Tailscale VPN endpoints for Avi
-                  MedGemma (:10000) and Scribe Bilingual OCR (:10001).
+                  Only change these if you're testing with your own server.
                 </Text>
 
                 {/* Avi URL */}
@@ -194,7 +246,7 @@ export function ServerConfigModal({
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                   >
-                    Avi MedGemma URL (:10000)
+                    Assistant server
                   </Text>
                   <TextInput
                     value={aviUrl}
@@ -203,6 +255,9 @@ export function ServerConfigModal({
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    spellCheck={false}
+                    keyboardType="url"
+                    textContentType="URL"
                     style={[
                       styles.endpointInput,
                       {
@@ -224,7 +279,7 @@ export function ServerConfigModal({
                         { color: colors.textSecondary },
                       ]}
                     >
-                      Scribe OCR URL (:10001)
+                      Scanner server
                     </Text>
                   </View>
                   <TextInput
@@ -234,6 +289,9 @@ export function ServerConfigModal({
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    spellCheck={false}
+                    keyboardType="url"
+                    textContentType="URL"
                     style={[
                       styles.endpointInput,
                       {
@@ -255,7 +313,7 @@ export function ServerConfigModal({
                         { color: colors.textSecondary },
                       ]}
                     >
-                      Scribe X-API-Key
+                      Scanner access key
                     </Text>
                   </View>
                   <TextInput
@@ -277,9 +335,58 @@ export function ServerConfigModal({
                   />
                 </View>
 
+                {/* Backend EMR API URL */}
+                <View style={styles.inputGroup}>
+                  <Text
+                    style={[styles.inputLabel, { color: colors.textSecondary }]}
+                  >
+                    Records server
+                  </Text>
+                  <TextInput
+                    value={apiUrl}
+                    onChangeText={setApiUrl}
+                    placeholder="http://172.17.170.87:8000/api/v1"
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    keyboardType="url"
+                    textContentType="URL"
+                    style={[
+                      styles.endpointInput,
+                      {
+                        backgroundColor: isDark ? "#0A0D14" : "#FFFFFF",
+                        borderColor: colors.border,
+                        color: colors.textPrimary,
+                      },
+                    ]}
+                  />
+                </View>
+
                 {/* Test Results */}
-                {(aviTestResult || scribeTestResult) && (
+                {(aviTestResult || scribeTestResult || apiTestResult) && (
                   <View style={styles.resultsStack}>
+                    {apiTestResult && (
+                      <View
+                        style={[
+                          styles.testBanner,
+                          apiTestResult.ready
+                            ? styles.testSuccess
+                            : styles.testFail,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.testBannerText,
+                            {
+                              color: apiTestResult.ready ? "#10B981" : "#EF4444",
+                            },
+                          ]}
+                        >
+                          Records: {apiTestResult.message}
+                        </Text>
+                      </View>
+                    )}
                     {aviTestResult && (
                       <View
                         style={[
@@ -300,7 +407,7 @@ export function ServerConfigModal({
                             },
                           ]}
                         >
-                          Avi:{" "}
+                          Assistant:{" "}
                           {aviTestResult.status === "ready"
                             ? `Ready (${aviTestResult.latencyMs}ms)`
                             : aviTestResult.message}
@@ -331,7 +438,7 @@ export function ServerConfigModal({
                             },
                           ]}
                         >
-                          Scribe:{" "}
+                          Scanner:{" "}
                           {scribeTestResult.ready
                             ? `${scribeTestResult.message} (${scribeTestResult.latencyMs}ms)`
                             : scribeTestResult.message}
@@ -361,7 +468,7 @@ export function ServerConfigModal({
                           { color: colors.textPrimary },
                         ]}
                       >
-                        Test Both
+                        Test
                       </Text>
                     </>
                   )}
@@ -381,20 +488,21 @@ export function ServerConfigModal({
               </View>
 
               <TouchableOpacity
-                onPress={handleReset}
+                onPress={confirmReset}
                 activeOpacity={0.7}
                 style={styles.resetLink}
               >
                 <Text
                   style={[styles.resetText, { color: colors.textSecondary }]}
                 >
-                  Reset to Default Lab Endpoints
+                  Reset to defaults
                 </Text>
               </TouchableOpacity>
             </View>
           </TouchableWithoutFeedback>
         </View>
       </TouchableWithoutFeedback>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -445,6 +553,8 @@ const styles = StyleSheet.create({
   },
   scrollBody: {
     maxHeight: 360,
+    // Let the form shrink when the keyboard is up so the action row stays on screen.
+    flexShrink: 1,
   },
   helperText: {
     fontSize: 12,

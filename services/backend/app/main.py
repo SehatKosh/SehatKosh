@@ -7,6 +7,7 @@ Start locally:
 Or via Docker / make dev.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -29,6 +30,21 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+async def _seed_profiles_on_startup() -> None:
+    """Idempotently seed demo profiles; never blocks startup if the DB is unavailable."""
+    from app.core.database import AsyncSessionLocal
+    from app.services.profile_seed import seed_demo_profiles
+
+    async def _run() -> None:
+        async with AsyncSessionLocal() as session:
+            await seed_demo_profiles(session)
+
+    try:
+        await asyncio.wait_for(_run(), timeout=15)
+    except Exception as exc:  # DB down / migrations not applied yet
+        logger.warning("Demo profile seed skipped: %s", exc)
+
+
 # ---------------------------------------------------------------------------
 # Lifespan (replaces deprecated @app.on_event)
 # ---------------------------------------------------------------------------
@@ -40,6 +56,7 @@ async def lifespan(app: FastAPI):
     logger.info("FHIR Parser : %s", settings.FHIR_PARSER)
     logger.info("App Env     : %s", settings.APP_ENV)
     logger.info("CORS Origins: %s", settings.CORS_ORIGINS)
+    await _seed_profiles_on_startup()
     yield
     # Shutdown
     logger.info("SehatKosh backend shutting down.")

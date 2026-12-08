@@ -25,12 +25,13 @@ import {
   type PractitionerItem,
 } from "@/lib/api-client";
 
-const DEFAULT_FACILITY_ID = "11111111-1111-1111-1111-111111111111";
+import { DemoDataBadge } from "@/components/BackendStatus";
+import { getSessionProfile } from "@/lib/session";
 
 export default function HospitalAdminRosterPage() {
   const { showToast } = useToast();
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
-  const [selectedFacilityId, setSelectedFacilityId] = useState<string>(DEFAULT_FACILITY_ID);
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"staff" | "departments">("staff");
 
   const [staff, setStaff] = useState<PractitionerItem[]>([]);
@@ -41,8 +42,10 @@ export default function HospitalAdminRosterPage() {
   useEffect(() => {
     listFacilities().then((facs) => {
       setFacilities(facs);
-      if (facs.length > 0 && !selectedFacilityId) {
-        setSelectedFacilityId(facs[0].id);
+      // Prefer the signed-in admin's own facility; the hardcoded default may not exist.
+      const own = getSessionProfile()?.facility_id;
+      if (own || facs.length > 0) {
+        setSelectedFacilityId(own || facs[0].id);
       }
     });
   }, []);
@@ -80,7 +83,7 @@ export default function HospitalAdminRosterPage() {
             <div className="h-8 w-8 rounded-lg bg-indigo-100 flex items-center justify-center text-indigo-700">
               <Users className="h-4 w-4" />
             </div>
-            <h1 className="text-xl font-bold text-foreground">Hospital Rosters & Operational Units</h1>
+            <h1 className="text-xl font-bold text-foreground">Hospital Rosters & Operational Units<DemoDataBadge className="ml-2 align-middle" /></h1>
           </div>
           <p className="text-xs text-muted-foreground">
             PMDC-Verified Practitioner Credentialing & Departmental Wards

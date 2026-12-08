@@ -1,9 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Dimensions,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -57,7 +59,19 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
   const [range, setRange] = useState<"24H" | "7D" | "30D">("7D");
   const [showLogInput, setShowLogInput] = useState(false);
   const [logValue, setLogValue] = useState("");
+  const [bpSys, setBpSys] = useState("");
+  const [bpDia, setBpDia] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+
+  // Fresh manual-entry state on every open / metric switch (no SpO2 value leaking into Glucose).
+  const metricId = data?.id ?? null;
+  useEffect(() => {
+    setShowLogInput(false);
+    setLogValue("");
+    setBpSys("");
+    setBpDia("");
+    setIsSaving(false);
+  }, [metricId]);
 
   if (!data) return null;
 
@@ -85,6 +99,19 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
     : [];
 
   const linePath = pathCoordinates.join(" ");
+  // BP chart points are systolic only; pair each extreme with that day's saved "sys/dia" reading.
+  const bpLabel = (sys: number): string => {
+    const days = range === "30D" ? 30 : 7;
+    const c = new Date(Date.now() - (days - 1) * 86_400_000);
+    const cutoff = `${c.getFullYear()}-${String(c.getMonth() + 1).padStart(2, "0")}-${String(c.getDate()).padStart(2, "0")}`;
+    for (const h of data.history ?? []) {
+      const m = h.value.match(/^(\d+)\s*\/\s*(\d+)/);
+      if (m && h.date >= cutoff && Number(m[1]) === sys) return `${m[1]}/${m[2]}`;
+    }
+    return String(sys);
+  };
+  const fmtExtreme = (v: number) => `${data.id === "bp" ? bpLabel(v) : v} ${data.unit}`;
+
   const areaPath = hasChart ? `${linePath} L ${graphWidth} ${graphHeight} L 0 ${graphHeight} Z` : "";
 
   const historyRows: Array<{ key: string; dateLabel: string; sub?: string; value: string }> =
@@ -100,11 +127,19 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
   const canLogManually = Boolean(onLogReading && INPUT_HINTS[data.id]);
 
   const handleSaveManual = async () => {
-    if (!onLogReading || !logValue.trim()) return;
+    const raw =
+      data.id === "bp"
+        ? bpSys.trim() && bpDia.trim()
+          ? `${bpSys.trim()}/${bpDia.trim()}`
+          : ""
+        : logValue.trim();
+    if (!onLogReading || !raw) return;
     setIsSaving(true);
     try {
-      await onLogReading(data.id, logValue.trim());
+      await onLogReading(data.id, raw);
       setLogValue("");
+      setBpSys("");
+      setBpDia("");
       setShowLogInput(false);
     } catch (err) {
       Alert.alert(
@@ -132,6 +167,10 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
       animationType="slide"
       onRequestClose={onClose}
     >
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View
@@ -144,6 +183,11 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
             },
           ]}
         >
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+          >
               {/* Handle bar */}
               <View style={styles.handleBar} />
 
@@ -308,6 +352,7 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                   <ScrollView
                     style={styles.historyScroll}
                     nestedScrollEnabled
+                    keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={historyRows.length > 4}
                   >
                     {historyRows.map((row, idx) => (
@@ -365,7 +410,7 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                     Min ({range})
                   </Text>
                   <Text style={[styles.rangeVal, { color: colors.textPrimary }]}>
-                    {hasChart ? `${min} ${data.unit}` : data.minRange || "--"}
+                    {hasChart ? fmtExtreme(min) : data.minRange || "--"}
                   </Text>
                 </View>
                 <View style={styles.rangeItem}>
@@ -373,7 +418,7 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                     Max ({range})
                   </Text>
                   <Text style={[styles.rangeVal, { color: colors.textPrimary }]}>
-                    {hasChart ? `${max} ${data.unit}` : data.maxRange || "--"}
+                    {hasChart ? fmtExtreme(max) : data.maxRange || "--"}
                   </Text>
                 </View>
               </View>
@@ -382,23 +427,67 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
               {canLogManually && (
                 showLogInput ? (
                   <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-                    <TextInput
-                      value={logValue}
-                      onChangeText={setLogValue}
-                      placeholder={INPUT_HINTS[data.id]}
-                      placeholderTextColor={colors.textMuted}
-                      keyboardType={data.id === "bp" ? "numbers-and-punctuation" : "numeric"}
-                      style={{
-                        flex: 1,
-                        height: 42,
-                        borderRadius: 12,
-                        borderWidth: 1,
-                        borderColor: colors.borderStrong,
-                        paddingHorizontal: 12,
-                        color: colors.textPrimary,
-                        backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
-                      }}
-                    />
+                    {data.id === "bp" ? (
+                      <>
+                        <TextInput
+                          value={bpSys}
+                          onChangeText={setBpSys}
+                          placeholder="Sys 120"
+                          placeholderTextColor={colors.textMuted}
+                          keyboardType="number-pad"
+                          maxLength={3}
+                          accessibilityLabel="Systolic"
+                          style={{
+                            flex: 1,
+                            height: 42,
+                            borderRadius: 12,
+                            borderWidth: 1,
+                            borderColor: colors.borderStrong,
+                            paddingHorizontal: 12,
+                            color: colors.textPrimary,
+                            backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
+                          }}
+                        />
+                        <Text style={{ color: colors.textSecondary, fontSize: 18 }}>/</Text>
+                        <TextInput
+                          value={bpDia}
+                          onChangeText={setBpDia}
+                          placeholder="Dia 80"
+                          placeholderTextColor={colors.textMuted}
+                          keyboardType="number-pad"
+                          maxLength={3}
+                          accessibilityLabel="Diastolic"
+                          style={{
+                            flex: 1,
+                            height: 42,
+                            borderRadius: 12,
+                            borderWidth: 1,
+                            borderColor: colors.borderStrong,
+                            paddingHorizontal: 12,
+                            color: colors.textPrimary,
+                            backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
+                          }}
+                        />
+                      </>
+                    ) : (
+                      <TextInput
+                        value={logValue}
+                        onChangeText={setLogValue}
+                        placeholder={INPUT_HINTS[data.id]}
+                        placeholderTextColor={colors.textMuted}
+                        keyboardType="numeric"
+                        style={{
+                          flex: 1,
+                          height: 42,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: colors.borderStrong,
+                          paddingHorizontal: 12,
+                          color: colors.textPrimary,
+                          backgroundColor: isDark ? "#0D1117" : "#F8FAFC",
+                        }}
+                      />
+                    )}
                     <TouchableOpacity
                       onPress={handleSaveManual}
                       disabled={isSaving}
@@ -458,8 +547,10 @@ export function MetricDetailSheet({ data, onClose, onLogReading }: MetricDetailS
                   Ask Avi About My {data.label}
                 </Text>
               </TouchableOpacity>
+          </ScrollView>
         </View>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -476,6 +567,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     paddingHorizontal: 20,
     paddingTop: 12,
+    maxHeight: "92%",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.25,

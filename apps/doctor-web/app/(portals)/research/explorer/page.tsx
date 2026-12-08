@@ -6,6 +6,7 @@ import { Microscope, Filter, ChevronRight, X } from "lucide-react";
 import { MOCK_ANONYMIZED_CASES } from "@/lib/mockData";
 import { cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 const ALL_CONDITIONS = Array.from(new Set(MOCK_ANONYMIZED_CASES.map((c) => c.primaryCondition)));
 const ALL_MOLECULES = Array.from(new Set(MOCK_ANONYMIZED_CASES.flatMap((c) => c.prescribedMolecules))).sort();
 const AGE_BRACKETS = ["All", "20–25", "25–30", "30–35", "40–45", "55–60", "60–65"];
@@ -51,7 +52,7 @@ export default function ResearchExplorerPage() {
           <div className="h-8 w-8 rounded-lg bg-amber-100 flex items-center justify-center">
             <Microscope className="h-4 w-4 text-amber-700" />
           </div>
-          <h1 className="text-xl font-bold text-foreground">De-Identified Case Explorer</h1>
+          <h1 className="text-xl font-bold text-foreground">De-Identified Case Explorer<DemoDataBadge className="ml-2 align-middle" /></h1>
         </div>
         <p className="text-xs text-muted-foreground">
           All patient identifiers are redacted. Viewing anonymized clinical data for research purposes only.

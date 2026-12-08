@@ -41,7 +41,7 @@ export default function SessionPreviewScreen() {
           <X color={colors.textPrimary} size={20} />
         </TouchableOpacity>
         <Text style={[styles.navStep, { color: colors.textSecondary }]}>
-          Step 2 of 2 · Review
+          Step 2 of 2
         </Text>
         <View style={styles.navBtnPlaceholder} />
       </View>

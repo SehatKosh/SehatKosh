@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { UserCheck, ShieldOff, CheckCircle2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PatientLookup } from "@/components/registrar/PatientLookup";
@@ -8,7 +8,7 @@ import { ConsentPollingCard } from "@/components/registrar/ConsentPollingCard";
 import { BreakGlassModal } from "@/components/registrar/BreakGlassModal";
 import { NewPatientModal } from "@/components/registrar/NewPatientModal";
 import type { Patient } from "@/lib/mockData";
-import { MOCK_HOSPITAL_STAFF } from "@/lib/mockData";
+import { getSessionProfile } from "@/lib/session";
 
 type Stage = "lookup" | "polling" | "queued" | "enrolled";
 
@@ -16,21 +16,25 @@ export default function RegistrarPage() {
   const [stage, setStage] = useState<Stage>("lookup");
   const [dispatchedPatient, setDispatchedPatient] = useState<Patient | null>(null);
   const [dispatchedDoctorId, setDispatchedDoctorId] = useState("");
-  const [dispatchedDuration, setDispatchedDuration] = useState("4h");
+  const [dispatchedDoctorName, setDispatchedDoctorName] = useState("");
+  const [grantExpiresAt, setGrantExpiresAt] = useState<string | undefined>();
+  const [me, setMe] = useState("");
+  useEffect(() => setMe(getSessionProfile()?.display_name ?? ""), []);
   const [breakGlassOpen, setBreakGlassOpen] = useState(false);
   const [newPatientOpen, setNewPatientOpen] = useState(false);
   const [enrolledInfo, setEnrolledInfo] = useState<{ name: string; mrn: string } | null>(null);
 
-  const doctor = MOCK_HOSPITAL_STAFF.find((s) => s.id === dispatchedDoctorId);
-
-  const handleDispatch = (patient: Patient, doctorId: string, duration: string) => {
+  const handleDispatch = (patient: Patient, doctorId: string, doctorName: string) => {
     setDispatchedPatient(patient);
     setDispatchedDoctorId(doctorId);
-    setDispatchedDuration(duration);
+    setDispatchedDoctorName(doctorName);
     setStage("polling");
   };
 
-  const handleAddToQueue = () => setStage("queued");
+  const handleAddToQueue = (expiresAt?: string) => {
+    setGrantExpiresAt(expiresAt);
+    setStage("queued");
+  };
   const handleReset = () => { setStage("lookup"); setDispatchedPatient(null); };
 
   const handleEnrolled = (name: string, mrn: string) => {
@@ -51,7 +55,7 @@ export default function RegistrarPage() {
             <h1 className="text-xl font-bold text-foreground">Patient Intake Desk</h1>
           </div>
           <p className="text-xs text-muted-foreground">
-            Sana Perveen · Front Desk Intake Desk
+            {me || "Help Desk"} · Front Desk Intake Desk
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -93,7 +97,7 @@ export default function RegistrarPage() {
           <ConsentPollingCard
             patient={dispatchedPatient}
             doctorId={dispatchedDoctorId}
-            duration={dispatchedDuration}
+            doctorName={dispatchedDoctorName}
             onAddToQueue={handleAddToQueue}
             onCancel={handleReset}
           />
@@ -109,8 +113,12 @@ export default function RegistrarPage() {
           <div>
             <h2 className="text-base font-bold text-foreground">{dispatchedPatient.name ?? "Patient"} added to queue</h2>
             <p className="text-xs text-muted-foreground mt-1">
-              Successfully assigned to <strong>{doctor?.name ?? "—"}</strong> ({doctor?.roomNumber ?? "—"}). <br />
-              Access granted for <strong>{dispatchedDuration}</strong>.
+              Assigned to <strong>{dispatchedDoctorName || "—"}</strong>. <br />
+              {grantExpiresAt ? (
+                <>Access until <strong>{new Date(grantExpiresAt).toLocaleString()}</strong>.</>
+              ) : (
+                "Access window set by server."
+              )}
             </p>
           </div>
           <Button onClick={handleReset} id="intake-another-btn">Intake Another Patient</Button>
@@ -141,6 +149,7 @@ export default function RegistrarPage() {
         open={breakGlassOpen}
         onOpenChange={setBreakGlassOpen}
         onGranted={() => setBreakGlassOpen(false)}
+        patientId={dispatchedPatient?.id}
       />
 
       {/* New Patient modal */}

@@ -32,6 +32,7 @@ import {
   requestAutoSync,
   startAutoSyncListener,
   syncAllPendingItems,
+  subscribeSyncProgress,
 } from "../../services/offlineQueue";
 import { SharedBadge, SyncStateBadge } from "../../components/RecordSyncBadges";
 
@@ -102,6 +103,19 @@ export default function RecordsScreen() {
 
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [openDetails, setOpenDetails] = useState<Record<string, boolean>>({});
+  const [syncProgress, setSyncProgress] = useState<Record<string, string>>({});
+  useEffect(
+    () =>
+      subscribeSyncProgress((id, text) =>
+        setSyncProgress((p) => {
+          const next = { ...p };
+          if (text) next[id] = text;
+          else delete next[id];
+          return next;
+        })
+      ),
+    []
+  );
 
   const onAutoSyncDone = useCallback(
     (synced: number) => {
@@ -504,7 +518,9 @@ export default function RecordsScreen() {
                       {item.fileName || "Document"} · {new Date(item.capturedAt).toLocaleDateString()}
                     </Text>
                     {item.status === "SYNCING" || isSyncingQueue || isAutoSyncing ? (
-                      <Text style={[styles.queueSub, { color: colors.textSecondary }]}>Syncing...</Text>
+                      <Text style={[styles.queueSub, { color: colors.textSecondary }]}>
+                        {syncProgress[item.id] || "Syncing..."}
+                      </Text>
                     ) : item.status === "FAILED" ? (
                       <>
                         <Text style={[styles.queueSub, { color: colors.textSecondary }]} numberOfLines={2}>

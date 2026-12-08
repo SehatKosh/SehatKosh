@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchDoctorQueue } from "@/lib/api-client";
-import { MOCK_PATIENTS, type QueueItem, type Patient } from "@/lib/mockData";
+import type { QueueItem, Patient } from "@/lib/mockData";
+import { ConsentCountdown } from "@/components/ConsentCountdown";
+import { errorMessage, getSessionProfile, type SessionProfile } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/components/ToastProvider";
 import { RequestAccessModal } from "@/components/RequestAccessModal";
@@ -31,8 +33,6 @@ const STATUS_COLORS: Record<QueueItem["status"], string> = {
   completed: "bg-green-100 text-green-700 border-green-200",
 };
 
-const DEFAULT_PHYSICIAN_ID = "11111111-1111-1111-1111-111111111111";
-
 export default function DoctorQueuePage() {
   const router = useRouter();
   const { showToast, safeExecute } = useToast();
@@ -42,16 +42,21 @@ export default function DoctorQueuePage() {
   const [search, setSearch] = useState("");
   const [requestModalOpen, setRequestModalOpen] = useState(false);
   const [selectedPatientForAccess, setSelectedPatientForAccess] = useState<Patient | undefined>();
+  const [profile, setProfile] = useState<SessionProfile | null>(null);
 
   const loadQueue = async () => {
     setLoading(true);
     setError(null);
     try {
-      const items = await fetchDoctorQueue(DEFAULT_PHYSICIAN_ID);
+      const me = getSessionProfile();
+      setProfile(me);
+      if (!me) throw new Error("No profile selected — sign in again.");
+      const items = await fetchDoctorQueue(me.id);
       setQueueItems(items);
     } catch (err: any) {
       console.error("Failed to load doctor queue:", err);
-      setError("Unable to synchronize consultation queue with server.");
+      setQueueItems([]);
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -103,7 +108,7 @@ export default function DoctorQueuePage() {
             <h1 className="text-xl font-bold text-foreground">Patient Queue</h1>
           </div>
           <p className="text-xs text-muted-foreground">
-            Dr. Tariq Khan · Cardiology ·{" "}
+            {profile?.display_name ?? "Doctor"} ·{" "}
             <span className="font-semibold text-amber-600">
               {waiting} patient{waiting !== 1 ? "s" : ""} waiting
             </span>
@@ -114,6 +119,7 @@ export default function DoctorQueuePage() {
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             <input
               type="text"
+              aria-label="Search queue"
               placeholder="Search queue... (/)"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -186,10 +192,12 @@ export default function DoctorQueuePage() {
           )}
 
           {filtered.map((item) => {
-            const patientObj = MOCK_PATIENTS.find((p) => p.id === item.patientId);
+            // Expiry is the server grant's consent_expires_at — never a client timer.
             const needsAccess =
-              patientObj &&
-              (patientObj.accessStatus === "pending" || patientObj.accessStatus === "expired");
+              !item.consentExpiresAt || new Date(item.consentExpiresAt).getTime() <= Date.now();
+            const patientObj: Patient | undefined = needsAccess
+              ? ({ id: item.patientId, name: item.patientName, medicalId: item.patientMrn } as Patient)
+              : undefined;
             const isCompleted = item.status === "completed";
 
             // Dynamic CTA configuration
@@ -246,6 +254,9 @@ export default function DoctorQueuePage() {
                   <p className="text-xs text-muted-foreground mt-0.5 truncate">
                     Chief Complaint: {item.chiefComplaint}
                   </p>
+                  {item.consentExpiresAt && (
+                    <ConsentCountdown expiresAt={item.consentExpiresAt} className="mt-1" />
+                  )}
                 </div>
 
                 {/* CTA Button with Dynamic Label & Safe Handler */}

@@ -6,11 +6,12 @@ from app.models.department import Department
 from app.models.staff import Practitioner
 from app.models.queue import TriageQueueEntry
 from app.models.encounter import ClinicalEncounter
-from app.models.consent import ConsentGrant
+from app.models.consent import ConsentGrant, ConsentRequest
 from app.models.audit import AuditLog
 from app.models.quorum import QuorumRequest, QuorumVote
 from app.models.staging import IngestionStagingRecord
 from app.models.attachment import ClinicalAttachment
+from app.models.profile import Profile
 from app.models.prescription import (
     HealthResponse,
     Medication,
@@ -30,11 +31,13 @@ __all__ = [
     "TriageQueueEntry",
     "ClinicalEncounter",
     "ConsentGrant",
+    "ConsentRequest",
     "AuditLog",
     "QuorumRequest",
     "QuorumVote",
     "IngestionStagingRecord",
     "ClinicalAttachment",
+    "Profile",
     "HealthResponse",
     "Medication",
     "PrescriptionExtraction",

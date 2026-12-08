@@ -14,6 +14,7 @@ export interface Patient {
   gender: "Male" | "Female";
   bloodGroup: string;
   medicalId: string;
+  cnicMasked?: string;
   phone: string;
   allergies: Allergy[];
   chronicConditions: string[];
@@ -488,6 +489,8 @@ export interface QueueItem {
   consentExpiresAt: string;
   status: "waiting" | "in_consultation" | "completed";
   is_break_glass?: boolean;
+  /** Server consent grant id (for extension requests). */
+  grantId?: string;
 }
 
 export interface HospitalStaff {

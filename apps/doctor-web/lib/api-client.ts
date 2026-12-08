@@ -21,14 +21,11 @@ import type {
   ExtractionResponse,
   ExtractionMetadata,
   FHIRBundle,
+  ConsentGrant as SharedConsentGrant,
+  ConsentRequest as SharedConsentRequest,
 } from "@sehatkosh/types";
 import {
-  MOCK_PATIENTS,
-  MOCK_AUDIT_LOGS,
-  MOCK_QUEUE_ITEMS,
   MOCK_QUORUM_ACTIONS,
-  getPatientById,
-  getEncountersByPatientId,
   type QueueItem,
   type QuorumAction,
 } from "./mockData";
@@ -37,8 +34,14 @@ import {
 export type { ExtractionResponse, ExtractionMetadata, FHIRBundle, QueueItem, QuorumAction };
 
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import {
+  API_BASE_URL,
+  ApiError,
+  apiFetch,
+  apiJson,
+  currentProfileId,
+  identityHeaders,
+} from "./session";
 
 const USE_MOCK_ENV = process.env.NEXT_PUBLIC_USE_MOCK === "true";
 
@@ -357,149 +360,61 @@ export interface AuditLogEntry {
 }
 
 /**
- * Search patient by CNIC strictly adhering to demographic sandbox isolation.
- * Throws client-side assertion if clinical diagnoses/prescriptions are leaked.
+ * Search patient by CNIC (or MRN). Demographics only — PII sandbox enforced.
+ * Throws ApiError (404 not found) / BackendUnreachableError; no mock fallback.
  */
+/** POST /api/v1/patients — registrar enrollment. */
+export async function createPatient(body: {
+  mrn: string; cnic: string; cnic_masked: string; phone_masked: string;
+  blood_group: string; full_name: string; age: number; gender: string; allergies: string[];
+}): Promise<{ id: string; mrn: string }> {
+  return apiJson<{ id: string; mrn: string }>("/api/v1/patients", { method: "POST", body: JSON.stringify(body) });
+}
+
 export async function searchPatientByCnic(
   cnic: string
 ): Promise<PatientDemographics> {
-  if (USE_MOCK_ENV) {
-    const mock =
-      MOCK_PATIENTS.find(
-        (p) =>
-          p.medicalId === cnic ||
-          p.phone.includes(cnic) ||
-          cnic.includes(p.id) ||
-          p.name.toLowerCase().includes(cnic.toLowerCase())
-      ) || MOCK_PATIENTS[0];
+  const data = await apiJson<any>(
+    `/api/v1/patients/search?cnic=${encodeURIComponent(cnic)}`
+  );
 
-    return {
-      id: mock.id,
-      mrn: mock.medicalId,
-      name: mock.name,
-      age: mock.age,
-      gender: mock.gender,
-      blood_group: mock.bloodGroup,
-      cnic_masked: "37405-*******-1",
-      phone_masked: mock.phone,
-    };
+  // PII Sandbox invariant: assert no clinical data present in demographic response
+  if (
+    "diagnoses" in data ||
+    "prescriptions" in data ||
+    "soap_notes" in data ||
+    "encounters" in data
+  ) {
+    throw new Error(
+      "PII Sandbox Invariant Violation: clinical diagnoses leaked into demographic response"
+    );
   }
 
-  try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/patients/search?cnic=${encodeURIComponent(cnic)}`,
-      { cache: "no-store" }
-    );
-
-    if (!res.ok) {
-      throw new Error(`Patient search failed: HTTP ${res.status}`);
-    }
-
-    const data = await res.json();
-
-    // PII Sandbox invariant: assert no clinical diagnosis / prescriptions present in response
-    if (
-      "diagnoses" in data ||
-      "prescriptions" in data ||
-      "soap_notes" in data ||
-      "encounters" in data
-    ) {
-      throw new Error(
-        "PII Sandbox Invariant Violation: clinical diagnoses leaked into demographic response"
-      );
-    }
-
-    return {
-      id: String(data.id),
-      mrn: String(data.mrn),
-      name: String(data.name || data.full_name || "Unknown Patient"),
-      age: Number(data.age || 0),
-      gender: String(data.gender || "Unknown"),
-      blood_group: String(data.blood_group),
-      cnic_masked: String(data.cnic_masked),
-      phone_masked: String(data.phone_masked),
-    };
-  } catch (err) {
-    console.warn(
-      "[SehatKosh API] searchPatientByCnic error, falling back to mock:",
-      err
-    );
-    const mock = MOCK_PATIENTS[0];
-    return {
-      id: mock.id,
-      mrn: mock.medicalId,
-      name: mock.name,
-      age: mock.age,
-      gender: mock.gender,
-      blood_group: mock.bloodGroup,
-      cnic_masked: "37405-*******-1",
-      phone_masked: mock.phone,
-    };
-  }
+  return {
+    id: String(data.id),
+    mrn: String(data.mrn),
+    name: String(data.name || data.full_name || "Unknown Patient"),
+    age: Number(data.age || 0),
+    gender: String(data.gender || "Unknown"),
+    blood_group: String(data.blood_group),
+    cnic_masked: String(data.cnic_masked),
+    phone_masked: String(data.phone_masked),
+  };
 }
 
 /**
- * Fetch patient dossier guarded by 24h consent session.
- * Handles HTTP 403 explicitly returning locked: true.
+ * Fetch patient dossier guarded by the server-side consent grant.
+ * 403 → locked: true. Physician id defaults to the signed-in profile.
  */
 export async function getPatientDossier(
   patientId: string,
-  physicianId: string = "dr-001"
+  physicianId: string = currentProfileId()
 ): Promise<PatientDossierResponse> {
-  if (USE_MOCK_ENV) {
-    const patient = getPatientById(patientId) || MOCK_PATIENTS[0];
-    const encounters = getEncountersByPatientId(patient.id);
-    return {
-      locked: patient.accessStatus === "expired",
-      reason:
-        patient.accessStatus === "expired"
-          ? "Consent session expired"
-          : undefined,
-      patient: {
-        id: patient.id,
-        mrn: patient.medicalId,
-        name: patient.name,
-        age: patient.age,
-        gender: patient.gender,
-        blood_group: patient.bloodGroup,
-        cnic_masked: "37405-*******-1",
-        phone_masked: patient.phone,
-      },
-      allergies: patient.allergies,
-      encounters,
-      consent: {
-        status: patient.accessStatus,
-        expires_at: patient.accessExpiresAt,
-      },
-    };
-  }
-
   try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/patients/${patientId}/dossier?physician_id=${encodeURIComponent(
-        physicianId
-      )}`,
-      {
-        headers: {
-          "X-Physician-Id": physicianId,
-        },
-        cache: "no-store",
-      }
+    const data = await apiJson<any>(
+      `/api/v1/patients/${encodeURIComponent(patientId)}/dossier?physician_id=${encodeURIComponent(physicianId)}`,
+      { headers: { "X-Physician-Id": physicianId } }
     );
-
-    if (res.status === 403) {
-      const errorJson = await res.json().catch(() => ({}));
-      return {
-        locked: true,
-        reason: errorJson.detail || "Consent session expired",
-      };
-    }
-
-    if (!res.ok) {
-      throw new Error(`Dossier request failed: HTTP ${res.status}`);
-    }
-
-    const data = await res.json();
     return {
       locked: false,
       patient: data.patient,
@@ -508,177 +423,131 @@ export async function getPatientDossier(
       consent: data.consent,
     };
   } catch (err) {
-    console.warn(
-      "[SehatKosh API] getPatientDossier error, falling back to mock:",
-      err
-    );
-    const patient = getPatientById(patientId) || MOCK_PATIENTS[0];
-    const encounters = getEncountersByPatientId(patient.id);
-    return {
-      locked: patient.accessStatus === "expired",
-      reason:
-        patient.accessStatus === "expired"
-          ? "Consent session expired"
-          : undefined,
-      patient: {
-        id: patient.id,
-        mrn: patient.medicalId,
-        name: patient.name,
-        age: patient.age,
-        gender: patient.gender,
-        blood_group: patient.bloodGroup,
-        cnic_masked: "37405-*******-1",
-        phone_masked: patient.phone,
-      },
-      allergies: patient.allergies,
-      encounters,
-      consent: {
-        status: patient.accessStatus,
-        expires_at: patient.accessExpiresAt,
-      },
-    };
+    if (err instanceof ApiError && err.status === 403) {
+      return { locked: true, reason: err.message || "Consent session expired" };
+    }
+    throw err;
   }
 }
 
+// ─── Consent (server-authoritative expiry) ──────────────────────────────────
+
+export interface ConsentCheckResult {
+  active: boolean;
+  grant_id?: string | null;
+  expires_at?: string | null;
+  is_break_glass: boolean;
+  message?: string | null;
+}
+
+export type ConsentGrant = SharedConsentGrant;
+
+export type ConsentRequestRecord = SharedConsentRequest;
+
+/** GET /api/v1/consent/check — the only source of truth for grant expiry. */
+export async function checkConsent(
+  patientId: string,
+  physicianId: string = currentProfileId()
+): Promise<ConsentCheckResult> {
+  return apiJson<ConsentCheckResult>(
+    `/api/v1/consent/check?patient_id=${encodeURIComponent(patientId)}&physician_id=${encodeURIComponent(physicianId)}`
+  );
+}
+
+/** POST /api/v1/consent/requests — registrar pushes a consent request (S3). */
+export async function createConsentRequest(payload: {
+  patient_id: string;
+  doctor_id: string;
+  reason?: string;
+}): Promise<ConsentRequestRecord> {
+  return apiJson<ConsentRequestRecord>("/api/v1/consent/requests", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+/** GET /api/v1/consent/requests — poll requests for a patient/doctor. */
+export async function listConsentRequests(params: {
+  patient_id?: string;
+  doctor_id?: string;
+  status?: string;
+}): Promise<ConsentRequestRecord[]> {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => v && q.set(k, v));
+  return apiJson<ConsentRequestRecord[]>(`/api/v1/consent/requests?${q.toString()}`);
+}
+
+/** POST /api/v1/consent/grants/{id}/extend-request — doctor asks patient to extend. */
+export async function requestConsentExtension(
+  grantId: string,
+  reason?: string
+): Promise<ConsentRequestRecord> {
+  return apiJson<ConsentRequestRecord>(
+    `/api/v1/consent/grants/${encodeURIComponent(grantId)}/extend-request`,
+    { method: "POST", body: JSON.stringify(reason ? { reason } : {}) }
+  );
+}
+
 /**
- * Submit emergency break-glass override.
+ * POST /api/v1/consent/break-glass. Backend validation errors (422: short
+ * justification, missing witness) surface as ApiError with readable message.
  */
 export async function submitBreakGlassOverride(
   payload: BreakGlassRequest
-): Promise<{ success: boolean; token: string }> {
-  if (USE_MOCK_ENV) {
-    return { success: true, token: `bg-token-${Date.now()}` };
-  }
+): Promise<ConsentGrant> {
+  return apiJson<ConsentGrant>("/api/v1/consent/break-glass", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
 
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/consent/break-glass`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Break-glass failed (${res.status}): ${errText}`);
-    }
-
-    const data = await res.json();
-    return { success: true, token: data.id || `bg-token-${Date.now()}` };
-  } catch (err) {
-    console.warn(
-      "[SehatKosh API] submitBreakGlassOverride error, falling back to mock:",
-      err
-    );
-    return { success: true, token: `bg-token-${Date.now()}` };
-  }
+/** GET /api/v1/audit/logs — requires super_admin identity. */
+export async function fetchAuditLogs(limit = 200): Promise<AuditLogEntry[]> {
+  const data = await apiJson<any[]>(`/api/v1/audit/logs?limit=${limit}`);
+  return data.map((item: any) => ({
+    id: item.id,
+    actor_id: item.actor_id,
+    patient_id: item.patient_id,
+    action_type: item.action_type,
+    ip_address: item.ip_address,
+    severity: item.severity,
+    timestamp: item.timestamp,
+    physicianName: item.actor_id,
+    action: item.action_type,
+    patientMrn: item.patient_id,
+  }));
 }
 
 /**
- * Fetch compliance and security audit logs.
- */
-export async function fetchAuditLogs(): Promise<AuditLogEntry[]> {
-  if (USE_MOCK_ENV) {
-    return MOCK_AUDIT_LOGS.map((log) => ({
-      id: log.id,
-      actor_id: log.physicianId,
-      patient_id: log.patientMrn,
-      action_type: log.action,
-      ip_address: log.ipAddress,
-      severity: log.severity === "high" ? "CRITICAL" : "INFO",
-      timestamp: log.timestamp,
-      physicianName: log.physicianName,
-      action: log.action,
-      patientMrn: log.patientMrn,
-    }));
-  }
-
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/audit/logs`, {
-      cache: "no-store",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return data.map((item: any) => ({
-      id: item.id,
-      actor_id: item.actor_id,
-      patient_id: item.patient_id,
-      action_type: item.action_type,
-      ip_address: item.ip_address,
-      severity: item.severity,
-      timestamp: item.timestamp,
-      physicianName: item.actor_id,
-      action: item.action_type,
-      patientMrn: item.patient_id,
-    }));
-  } catch (err) {
-    console.warn(
-      "[SehatKosh API] fetchAuditLogs error, falling back to mock:",
-      err
-    );
-    return MOCK_AUDIT_LOGS.map((log) => ({
-      id: log.id,
-      actor_id: log.physicianId,
-      patient_id: log.patientMrn,
-      action_type: log.action,
-      ip_address: log.ipAddress,
-      severity: log.severity === "high" ? "CRITICAL" : "INFO",
-      timestamp: log.timestamp,
-      physicianName: log.physicianName,
-      action: log.action,
-      patientMrn: log.patientMrn,
-    }));
-  }
-}
-
-/**
- * Fetch active consultation queue for a doctor from FastAPI backend.
+ * GET /api/v1/queue/active — consentExpiresAt comes straight from the grant.
  */
 export async function fetchDoctorQueue(
-  physicianId: string = "11111111-1111-1111-1111-111111111111"
+  physicianId: string = currentProfileId()
 ): Promise<QueueItem[]> {
-  if (USE_MOCK_ENV) {
-    return MOCK_QUEUE_ITEMS;
-  }
-
-  try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/queue/active?physician_id=${physicianId}`,
-      {
-        cache: "no-store",
-      }
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return data.map((item: any, index: number) => {
-      const granted = new Date(item.consent_granted_at).getTime();
-      const waitMinutes = Math.max(
-        0,
-        Math.floor((Date.now() - granted) / 60000)
-      );
-      return {
-        id: item.consent_id || item.id,
-        queueNumber: index + 1,
-        patientId: item.id,
-        patientName: item.patient_name,
-        patientMrn: item.mrn,
-        chiefComplaint: item.is_break_glass
-          ? "Emergency Trauma Assessment (Break-Glass)"
-          : "Clinical Consultation",
-        waitMinutes: waitMinutes,
-        consentExpiresAt: item.consent_expires_at,
-        status: (item.status === "in_consultation" || item.status === "completed"
-          ? item.status
-          : "waiting") as "waiting" | "in_consultation" | "completed",
-        is_break_glass: Boolean(item.is_break_glass),
-      };
-    });
-  } catch (err) {
-    console.warn(
-      "[SehatKosh API] fetchDoctorQueue error, falling back to mock:",
-      err
-    );
-    return MOCK_QUEUE_ITEMS;
-  }
+  const data = await apiJson<any[]>(
+    `/api/v1/queue/active?physician_id=${encodeURIComponent(physicianId)}`
+  );
+  return data.map((item: any, index: number) => {
+    const granted = new Date(item.consent_granted_at).getTime();
+    const waitMinutes = Math.max(0, Math.floor((Date.now() - granted) / 60000));
+    return {
+      id: item.consent_id || item.id,
+      grantId: item.consent_id,
+      queueNumber: index + 1,
+      patientId: item.id,
+      patientName: item.patient_name,
+      patientMrn: item.mrn,
+      chiefComplaint: item.is_break_glass
+        ? "Emergency Trauma Assessment (Break-Glass)"
+        : "Clinical Consultation",
+      waitMinutes,
+      consentExpiresAt: item.consent_expires_at,
+      status: (item.status === "in_consultation" || item.status === "completed"
+        ? item.status
+        : "waiting") as "waiting" | "in_consultation" | "completed",
+      is_break_glass: Boolean(item.is_break_glass),
+    };
+  });
 }
 
 // ─── Research De-Identification API (FR-SEC-03) ─────────────────────────────
@@ -702,92 +571,22 @@ export interface DeidentifiedResearchRecord {
 }
 
 /**
- * Downloads de-identified research dataset from FastAPI backend as a Blob (JSON or CSV).
- * Transparent fallback to client-synthesized anonymized data if backend is unreachable.
+ * POST /api/v1/research/export (researcher / super_admin identity).
+ * No client-synthesized fallback; errors propagate to the UI.
  */
 export async function exportResearchDataset(
   filters: ResearchCohortFilters = {}
 ): Promise<Blob> {
-  const format = filters.format || "json";
-
-  if (!USE_MOCK_ENV) {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/research/export`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Researcher-Id": "44444444-4444-4444-4444-444444444441",
-        },
-        body: JSON.stringify({
-          gender: filters.gender || undefined,
-          blood_group: filters.blood_group || undefined,
-          condition: filters.condition || undefined,
-          format: format,
-        }),
-      });
-
-      if (!res.ok) {
-        throw new Error(`Export failed with HTTP ${res.status}`);
-      }
-
-      return await res.blob();
-    } catch (err) {
-      console.warn(
-        "[SehatKosh API] exportResearchDataset failed, falling back to mock generator:",
-        err
-      );
-    }
-  }
-
-  // Fallback mock dataset satisfying FR-SEC-03: 5-year age binning & no direct PII
-  const mockRows: DeidentifiedResearchRecord[] = [
-    {
-      research_id: "c8f2a1b9d4e3",
-      age_bracket: "30-34",
-      gender: "Male",
-      blood_group: "B+",
-      allergies: ["Penicillin"],
-      diagnoses: ["Type 2 Diabetes Mellitus", "Essential Hypertension"],
-      medications: ["Metformin 500mg", "Amlodipine 5mg"],
-      encounter_count: 3,
-    },
-    {
-      research_id: "e4a7d2c1f9b8",
-      age_bracket: "25-29",
-      gender: "Female",
-      blood_group: "O+",
-      allergies: ["Sulfa"],
-      diagnoses: ["Acute Bronchitis"],
-      medications: ["Amoxicillin 500mg"],
-      encounter_count: 1,
-    },
-    {
-      research_id: "a1b2c3d4e5f6",
-      age_bracket: "40-44",
-      gender: "Male",
-      blood_group: "A+",
-      allergies: [],
-      diagnoses: ["Chronic Obstructive Pulmonary Disease"],
-      medications: ["Salbutamol Inhaler"],
-      encounter_count: 2,
-    },
-  ];
-
-  if (format === "csv") {
-    const csvHeader =
-      "research_id,age_bracket,gender,blood_group,allergies,diagnoses,medications,encounter_count\n";
-    const csvLines = mockRows
-      .map(
-        (r) =>
-          `"${r.research_id}","${r.age_bracket}","${r.gender}","${r.blood_group}","${r.allergies.join("; ")}","${r.diagnoses.join("; ")}","${r.medications.join("; ")}",${r.encounter_count}`
-      )
-      .join("\n");
-    return new Blob([csvHeader + csvLines], { type: "text/csv" });
-  }
-
-  return new Blob([JSON.stringify(mockRows, null, 2)], {
-    type: "application/json",
+  const res = await apiFetch("/api/v1/research/export", {
+    method: "POST",
+    body: JSON.stringify({
+      gender: filters.gender || undefined,
+      blood_group: filters.blood_group || undefined,
+      condition: filters.condition || undefined,
+      format: filters.format || "json",
+    }),
   });
+  return res.blob();
 }
 
 export const exportResearchData = exportResearchDataset;
@@ -894,7 +693,7 @@ export async function fetchQuorumRequests(): Promise<QuorumAction[]> {
 export async function submitQuorumVote(
   requestId: string,
   decision: "APPROVE" | "REJECT",
-  adminId: string = "22222222-2222-2222-2222-222222222222"
+  adminId: string = currentProfileId()
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
     const res = await fetch(
@@ -918,6 +717,7 @@ export async function submitQuorumVote(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] submitQuorumVote network error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return {
       success: true,
       error: err.message,
@@ -930,7 +730,7 @@ export async function submitQuorumVote(
  */
 export async function createQuorumRequest(
   payload: { action_type: string; target_id: string; justification: string },
-  adminId: string = "22222222-2222-2222-2222-222222222221"
+  adminId: string = currentProfileId()
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/admin/quorum/request`, {
@@ -953,6 +753,7 @@ export async function createQuorumRequest(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] createQuorumRequest network error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return {
       success: true,
       data: {
@@ -1190,6 +991,7 @@ export async function uploadAttachment(
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/attachments/upload`, {
       method: "POST",
+      headers: identityHeaders(),
       body: formData,
     });
     if (!res.ok) {
@@ -1232,6 +1034,7 @@ export async function enqueueTriagePatient(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] enqueueTriagePatient error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return {
       success: true,
       data: {
@@ -1398,6 +1201,7 @@ export async function rejectStagingRecord(
     return { success: true, data };
   } catch (err: any) {
     console.warn("[SehatKosh API] rejectStagingRecord error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return { success: true, data: { id: stagingId, status: "REJECTED" } };
   }
 }
@@ -1423,6 +1227,7 @@ export async function promoteStagingRecord(
     return { success: true, encounter_id: data.id };
   } catch (err: any) {
     console.warn("[SehatKosh API] promoteStagingRecord error:", err);
+    if (!USE_MOCK_ENV) return { success: false, error: err?.message || "Request failed" };
     return { success: true, encounter_id: `enc-promoted-${Date.now()}` };
   }
 }
@@ -1434,9 +1239,7 @@ export async function getEncounterAttachments(encounterId: string): Promise<Clin
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/attachments/encounter/${encounterId}`, {
       cache: "no-store",
-      headers: {
-        "X-Physician-Id": "11111111-1111-1111-1111-111111111111",
-      },
+      headers: identityHeaders(),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -1465,9 +1268,7 @@ export async function getAttachmentPresignedUrl(
 ): Promise<{ presigned_url: string; expires_in_seconds: number; mime_type: string }> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/attachments/${attachmentId}/presigned-url`, {
-      headers: {
-        "X-Physician-Id": "11111111-1111-1111-1111-111111111111",
-      },
+      headers: identityHeaders(),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();

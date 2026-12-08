@@ -1,15 +1,20 @@
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Union
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_telemetry_processor
+from app.core.identity import require_profile
+from app.core.security import require_active_consent
+from app.models.profile import Profile
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
 from app.modules.telemetry.interface import TelemetryProcessor
@@ -22,11 +27,34 @@ class TelemetryParseResponse(BaseModel):
     telemetry_engine_used: str
 
 
+TELEMETRY_CLASS = "TELEMETRY_SYNC"
+Number = Union[int, float]
+
+
+class VitalsSnapshot(BaseModel):
+    """Known vitals are range-checked (422 on violation); unknown keys pass through."""
+
+    model_config = ConfigDict(extra="allow")
+
+    heart_rate: Optional[Number] = Field(default=None, ge=20, le=250)
+    resting_hr: Optional[Number] = Field(default=None, ge=20, le=250)
+    spo2: Optional[Number] = Field(default=None, ge=50, le=100)
+    systolic_bp: Optional[Number] = Field(default=None, ge=50, le=260)
+    diastolic_bp: Optional[Number] = Field(default=None, ge=30, le=160)
+    blood_glucose: Optional[Number] = Field(default=None, ge=20, le=600)  # mg/dL
+    steps: Optional[int] = Field(default=None, ge=0, le=100000)
+    sleep_minutes: Optional[Number] = Field(default=None, ge=0, le=24 * 60)  # 0-24 h
+
+    def non_null(self) -> Dict[str, Any]:
+        return {k: v for k, v in self.model_dump().items() if v is not None}
+
+
 class DailyTelemetryUpsertPayload(BaseModel):
     patient_id: UUID
+    # Client-local calendar date; stored exactly as supplied (no server-side TZ shift).
     encounter_date: date
     source: str = Field(default="Wearable Sync", max_length=80)
-    vitals_snapshot: Dict[str, Any] = Field(default_factory=dict)
+    vitals_snapshot: VitalsSnapshot = Field(default_factory=VitalsSnapshot)
     fhir_bundle: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -117,54 +145,58 @@ async def parse_telemetry(
 async def upsert_daily_telemetry(
     payload: DailyTelemetryUpsertPayload,
     db: AsyncSession = Depends(get_db),
+    actor: Profile = Depends(require_profile("patient")),
 ) -> DailyTelemetryRecord:
-    patient_res = await db.execute(
-        select(PatientProfile).where(PatientProfile.id == payload.patient_id)
-    )
-    patient = patient_res.scalars().first()
-    if not patient:
-        patient = PatientProfile(
-            id=payload.patient_id,
-            mrn=f"MRN-{str(payload.patient_id)[:8].upper()}",
-            cnic_masked="XXXXX-XXXXXXX-X",
-            phone_masked="+92 XXX XXXXXXX",
-            blood_group="Unknown",
-            allergies=[],
-        )
-        db.add(patient)
-        await db.flush()
+    if actor.id != payload.patient_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Patients may only write their own telemetry")
+    patient = await db.get(PatientProfile, payload.patient_id)
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient profile not found")
 
-    existing_res = await db.execute(
-        select(ClinicalEncounter).where(
-            ClinicalEncounter.patient_id == payload.patient_id,
-            ClinicalEncounter.encounter_date == payload.encounter_date,
-            ClinicalEncounter.encounter_class == "TELEMETRY_SYNC",
-        )
-    )
-    encounter = existing_res.scalars().first()
-    summary_line = _format_summary_line(payload.vitals_snapshot)
-
-    if encounter:
-        merged_vitals = {**(encounter.vitals_snapshot or {}), **payload.vitals_snapshot}
-        merged_vitals["source"] = payload.source
-        encounter.vitals_snapshot = merged_vitals
-        encounter.fhir_bundle = payload.fhir_bundle or encounter.fhir_bundle
-        encounter.soap_objective = f"{payload.source}: {_format_summary_line(merged_vitals)}"
-    else:
-        encounter = ClinicalEncounter(
+    incoming = payload.vitals_snapshot.non_null()
+    initial_vitals = {**incoming, "source": payload.source}
+    dialect = db.get_bind().dialect.name
+    insert_fn = pg_insert if dialect == "postgresql" else sqlite_insert
+    insert_stmt = (
+        insert_fn(ClinicalEncounter)
+        .values(
             patient_id=payload.patient_id,
             physician_name="Wearable Telemetry Engine",
             facility_name=payload.source,
             encounter_date=payload.encounter_date,
-            encounter_class="TELEMETRY_SYNC",
+            encounter_class=TELEMETRY_CLASS,
             source_type="WEARABLE_BLE",
             verification_status="PATIENT_REPORTED",
             status="FINALIZED",
-            vitals_snapshot={**payload.vitals_snapshot, "source": payload.source},
-            soap_objective=f"{payload.source}: {summary_line}",
+            vitals_snapshot=initial_vitals,
+            soap_objective=f"{payload.source}: {_format_summary_line(initial_vitals)}",
             fhir_bundle=payload.fhir_bundle or {"resourceType": "Bundle", "type": "collection", "entry": []},
         )
-        db.add(encounter)
+        .on_conflict_do_nothing(
+            index_elements=["patient_id", "encounter_date", "encounter_class"],
+            index_where=ClinicalEncounter.encounter_class == TELEMETRY_CLASS,
+        )
+    )
+    inserted = (await db.execute(insert_stmt)).rowcount == 1
+
+    existing_res = await db.execute(
+        select(ClinicalEncounter)
+        .where(
+            ClinicalEncounter.patient_id == payload.patient_id,
+            ClinicalEncounter.encounter_date == payload.encounter_date,
+            ClinicalEncounter.encounter_class == TELEMETRY_CLASS,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    encounter = existing_res.scalars().one()
+
+    if not inserted:
+        # Null/absent incoming values never overwrite stored ones.
+        merged_vitals = {**(encounter.vitals_snapshot or {}), **incoming, "source": payload.source}
+        encounter.vitals_snapshot = merged_vitals
+        encounter.fhir_bundle = payload.fhir_bundle or encounter.fhir_bundle
+        encounter.soap_objective = f"{payload.source}: {_format_summary_line(merged_vitals)}"
 
     await db.commit()
     await db.refresh(encounter)
@@ -184,15 +216,27 @@ async def upsert_daily_telemetry(
 async def get_telemetry_summary(
     patient_id: UUID,
     days: int = Query(default=7, ge=1, le=90),
+    as_of: Optional[date] = Query(default=None, description="Window end date (client-local); default UTC today"),
     db: AsyncSession = Depends(get_db),
+    actor: Profile = Depends(require_profile("patient", "doctor")),
 ) -> TelemetrySummaryResponse:
-    cutoff = date.today() - timedelta(days=days - 1)
+    if actor.role == "patient":
+        if actor.id != patient_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Patients may only view their own telemetry")
+    else:
+        # Doctor: requires an active (or break-glass) consent grant; raises 403 otherwise.
+        await require_active_consent(
+            patient_id=patient_id, physician_id=None, x_patient_id=None, db=db, x_physician_id=actor.id
+        )
+    end_date = as_of or datetime.now(timezone.utc).date()
+    cutoff = end_date - timedelta(days=days - 1)
     res = await db.execute(
         select(ClinicalEncounter)
         .where(
             ClinicalEncounter.patient_id == patient_id,
-            ClinicalEncounter.encounter_class == "TELEMETRY_SYNC",
+            ClinicalEncounter.encounter_class == TELEMETRY_CLASS,
             ClinicalEncounter.encounter_date >= cutoff,
+            ClinicalEncounter.encounter_date <= end_date,
         )
         .order_by(ClinicalEncounter.encounter_date.desc())
     )

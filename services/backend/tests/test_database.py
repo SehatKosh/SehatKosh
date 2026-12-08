@@ -16,6 +16,7 @@ from app.models.base import Base
 from app.models.consent import ConsentGrant
 from app.models.encounter import ClinicalEncounter
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.models.user import User
 
 # In-memory async SQLite engine for isolated, non-containerized testing
@@ -136,11 +137,14 @@ async def test_patient_profile_and_encounter(db_session: AsyncSession):
 async def test_require_active_consent_missing(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     with pytest.raises(HTTPException) as exc_info:
         await require_active_consent(
             patient_id=patient_id,
             physician_id=physician_id,
+            x_physician_id=physician_id,
             db=db_session,
         )
 
@@ -152,6 +156,8 @@ async def test_require_active_consent_missing(db_session: AsyncSession):
 async def test_require_active_consent_active(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     now = datetime.now(timezone.utc)
     grant = ConsentGrant(
@@ -168,6 +174,7 @@ async def test_require_active_consent_active(db_session: AsyncSession):
     resolved_grant = await require_active_consent(
         patient_id=patient_id,
         physician_id=physician_id,
+        x_physician_id=physician_id,
         db=db_session,
     )
     assert resolved_grant.id == grant.id
@@ -178,6 +185,8 @@ async def test_require_active_consent_active(db_session: AsyncSession):
 async def test_require_active_consent_expired(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     now = datetime.now(timezone.utc)
     grant = ConsentGrant(
@@ -195,6 +204,7 @@ async def test_require_active_consent_expired(db_session: AsyncSession):
         await require_active_consent(
             patient_id=patient_id,
             physician_id=physician_id,
+            x_physician_id=physician_id,
             db=db_session,
         )
 
@@ -210,6 +220,8 @@ async def test_require_active_consent_expired(db_session: AsyncSession):
 async def test_require_active_consent_break_glass(db_session: AsyncSession):
     patient_id = uuid.uuid4()
     physician_id = uuid.uuid4()
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
+    await db_session.commit()
 
     now = datetime.now(timezone.utc)
     grant = ConsentGrant(
@@ -227,6 +239,7 @@ async def test_require_active_consent_break_glass(db_session: AsyncSession):
     resolved = await require_active_consent(
         patient_id=patient_id,
         physician_id=physician_id,
+        x_physician_id=physician_id,
         db=db_session,
     )
     assert resolved.is_break_glass is True
@@ -237,6 +250,7 @@ async def test_require_active_consent_break_glass(db_session: AsyncSession):
 @pytest.mark.asyncio
 async def test_api_create_encounter_and_audit(api_client: AsyncClient, db_session: AsyncSession):
     patient_id = uuid.uuid4()
+    other_id = uuid.uuid4()
     payload = {
         "patient_id": str(patient_id),
         "physician_name": "Dr. Ayesha Malik",
@@ -251,11 +265,25 @@ async def test_api_create_encounter_and_audit(api_client: AsyncClient, db_sessio
         "document_s3_key": "prescriptions/rx-001.jpg",
     }
 
-    res = await api_client.post("/api/v1/encounters", json=payload)
+    db_session.add(Profile(id=patient_id, display_name="Patient", role="patient"))
+    db_session.add(Profile(id=other_id, display_name="Other", role="patient"))
+    await db_session.commit()
+
+    anon = await api_client.post("/api/v1/encounters", json=payload)
+    assert anon.status_code == 401
+    other = await api_client.post(
+        "/api/v1/encounters", json=payload, headers={"X-Patient-Id": str(other_id)}
+    )
+    assert other.status_code == 403
+
+    res = await api_client.post(
+        "/api/v1/encounters", json=payload, headers={"X-Patient-Id": str(patient_id)}
+    )
     assert res.status_code == 201
     data = res.json()
     assert data["physician_name"] == "Dr. Ayesha Malik"
     assert data["patient_id"] == str(patient_id)
+    assert data["verification_status"] == "PATIENT_CONFIRMED"
 
     # Verify AuditLog was written
     stmt = select(AuditLog).where(AuditLog.action_type == "ENCOUNTER_CREATE")
@@ -263,7 +291,7 @@ async def test_api_create_encounter_and_audit(api_client: AsyncClient, db_sessio
     audit = audit_res.scalars().first()
     assert audit is not None
     assert audit.patient_id == str(patient_id)
-    assert audit.actor_id == "Dr. Ayesha Malik"
+    assert audit.actor_id == str(patient_id)
     assert audit.severity == "INFO"
 
 
@@ -286,12 +314,15 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
         allergies=[],
     )
     db_session.add(patient)
+    db_session.add(Profile(id=patient_id, display_name="Sara Khan", role="patient"))
+    db_session.add(Profile(id=physician_id, display_name="Dr. Test", role="doctor"))
     await db_session.commit()
 
     # 1. Access without consent -> 403 Forbidden
     res_no_consent = await api_client.get(
         f"/api/v1/patients/{patient_id}/dossier",
         params={"physician_id": str(physician_id)},
+        headers={"X-Physician-Id": str(physician_id)},
     )
     assert res_no_consent.status_code == 403
 
@@ -301,13 +332,16 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
         "physician_id": str(physician_id),
         "validity_hours": 24,
     }
-    grant_res = await api_client.post("/api/v1/consent/grant", json=grant_payload)
+    grant_res = await api_client.post(
+        "/api/v1/consent/grant", json=grant_payload, headers={"X-Patient-Id": str(patient_id)}
+    )
     assert grant_res.status_code == 201
 
     # 3. Access dossier with active consent -> 200 OK
     res_with_consent = await api_client.get(
         f"/api/v1/patients/{patient_id}/dossier",
         params={"physician_id": str(physician_id)},
+        headers={"X-Physician-Id": str(physician_id)},
     )
     assert res_with_consent.status_code == 200
     dossier = res_with_consent.json()
@@ -325,25 +359,34 @@ async def test_api_dossier_requires_consent(api_client: AsyncClient, db_session:
 @pytest.mark.asyncio
 async def test_api_break_glass_flow(api_client: AsyncClient, db_session: AsyncSession):
     patient_id = uuid.uuid4()
+    registrar_id, doctor_id = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all([
+        Profile(id=registrar_id, display_name="Registrar", role="registrar"),
+        Profile(id=doctor_id, display_name="Dr. Usman Farooq", role="doctor"),
+    ])
+    await db_session.commit()
+    reg_headers = {"X-Admin-Id": str(registrar_id)}
 
     # Reject short justification (< 20 chars)
     short_payload = {
         "patient_id": str(patient_id),
+        "physician_id": str(doctor_id),
         "treating_physician_name": "Dr. Usman Farooq",
         "witness_staff_id": "STAFF-902",
         "justification": "Too short",
     }
-    res_invalid = await api_client.post("/api/v1/consent/break-glass", json=short_payload)
+    res_invalid = await api_client.post("/api/v1/consent/break-glass", json=short_payload, headers=reg_headers)
     assert res_invalid.status_code == 422
 
     # Accept valid justification (>= 20 chars)
     valid_payload = {
         "patient_id": str(patient_id),
+        "physician_id": str(doctor_id),
         "treating_physician_name": "Dr. Usman Farooq",
         "witness_staff_id": "STAFF-902",
         "justification": "Patient unconscious in ER following severe road traffic accident.",
     }
-    res_valid = await api_client.post("/api/v1/consent/break-glass", json=valid_payload)
+    res_valid = await api_client.post("/api/v1/consent/break-glass", json=valid_payload, headers=reg_headers)
     assert res_valid.status_code == 201
     data = res_valid.json()
     assert data["is_break_glass"] is True
@@ -371,12 +414,15 @@ async def test_api_demographic_sandbox_isolation(api_client: AsyncClient, db_ses
         gender="Male",
         allergies=[],
     )
+    registrar_id = uuid.uuid4()
     db_session.add(patient)
+    db_session.add(Profile(id=registrar_id, display_name="Registrar", role="registrar"))
     await db_session.commit()
 
     res = await api_client.get(
         "/api/v1/patients/search",
         params={"cnic": "37405-9999999-9"},
+        headers={"X-Admin-Id": str(registrar_id)},
     )
     assert res.status_code == 200
     demographics = res.json()

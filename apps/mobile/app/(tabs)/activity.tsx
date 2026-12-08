@@ -9,7 +9,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { MoonStar, Sun, Watch } from "lucide-react-native";
+import { Watch } from "lucide-react-native";
 
 import { useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
@@ -27,6 +27,12 @@ import { TelemetrySyncModal } from "../../components/telemetry/TelemetrySyncModa
 import {
   DailyTelemetrySummary,
   TELEMETRY_HISTORY_DAYS,
+  TELEMETRY_LIMITS,
+  TELEMETRY_PROVENANCE_LABEL,
+  TelemetryMetric,
+  formatLastUpdated,
+  isManualMetric,
+  telemetryStatusLabel,
   toLocalDateKey,
 } from "../../services/telemetryService";
 
@@ -34,7 +40,7 @@ const HORIZONTAL_PADDING = 16;
 
 export default function ActivityScreen() {
   const insets = useSafeAreaInsets();
-  const { colors, isDark, toggleTheme } = useTheme();
+  const { colors, isDark } = useTheme();
   const {
     patient,
     telemetry,
@@ -100,16 +106,20 @@ export default function ActivityScreen() {
     return null;
   };
 
-  const buildHistoryRows = (formatDay: (d: Day) => string | null) =>
+  /** Per-day source label; manual entries read "Manual", never the device name. */
+  const daySourceLabel = (d: Day, metric: TelemetryMetric): string =>
+    isManualMetric(d.manualMetrics, metric) || d.source === "Manual Entry" ? "Manual" : d.source;
+
+  const buildHistoryRows = (metric: TelemetryMetric, formatDay: (d: Day) => string | null) =>
     dailyRollup
       .map((d) => {
         const val = formatDay(d);
         return val
-          ? { date: d.date, dateLabel: relativeDayLabel(d.date), value: val, source: d.source }
+          ? { date: d.date, dateLabel: relativeDayLabel(d.date), value: val, source: daySourceLabel(d, metric) }
           : null;
       })
       .filter(
-        (x): x is { date: string; dateLabel: string; value: string; source: Day["source"] } =>
+        (x): x is { date: string; dateLabel: string; value: string; source: string } =>
           x !== null
       );
 
@@ -119,19 +129,31 @@ export default function ActivityScreen() {
    * Resolves what a card shows: today's live value if present, otherwise the
    * most recent saved reading with its date ("Yesterday", "Dec 4").
    */
+  const provenanceTag = telemetry.provenance
+    ? TELEMETRY_PROVENANCE_LABEL[telemetry.provenance]
+    : null;
   const resolveDisplay = (
     liveValue: string | null,
     pick: Pick,
-    formatDay: (d: Day) => string | null
+    formatDay: (d: Day) => string | null,
+    metric?: TelemetryMetric
   ): { value: string; sublabel: string; isToday: boolean; hasValue: boolean } => {
-    if (liveValue) return { value: liveValue, sublabel: "Today", isToday: true, hasValue: true };
+    if (liveValue) {
+      const updated = metric ? formatLastUpdated(telemetry.measuredAt?.[metric]) : null;
+      const base = updated ?? "Today";
+      const tag = isManualMetric(telemetry.manualMetrics, metric) ? "Manual" : provenanceTag;
+      const sublabel = tag ? `${base} · ${tag}` : base;
+      return { value: liveValue, sublabel, isToday: true, hasValue: true };
+    }
     const latest = latestSaved(pick);
     if (latest) {
       const formatted = formatDay(latest.day);
       if (formatted) {
+        const dayLabel = relativeDayLabel(latest.day.date);
+        const manual = metric ? daySourceLabel(latest.day, metric) === "Manual" : false;
         return {
           value: formatted,
-          sublabel: relativeDayLabel(latest.day.date),
+          sublabel: manual ? `${dayLabel} · Manual` : dayLabel,
           isToday: latest.day.date === todayKey,
           hasValue: true,
         };
@@ -167,24 +189,38 @@ export default function ActivityScreen() {
   const hrDisplay = resolveDisplay(
     telemetry.restingHr !== null ? String(telemetry.restingHr) : null,
     pickHr,
-    fmtHrDay
+    fmtHrDay,
+    "heartRate"
   );
   const spo2Display = resolveDisplay(
     telemetry.spo2 !== null ? String(telemetry.spo2) : null,
     pickSpo2,
-    fmtSpo2Day
+    fmtSpo2Day,
+    "spo2"
   );
-  const bpDisplay = resolveDisplay(telemetry.bloodPressure || null, pickSys, fmtBpDay);
-  const sleepDisplay = resolveDisplay(telemetry.sleepDuration || null, pickSleepH, fmtSleepDay);
+  const bpDisplay = resolveDisplay(
+    telemetry.bloodPressure || null,
+    pickSys,
+    fmtBpDay,
+    "bloodPressure"
+  );
+  const sleepDisplay = resolveDisplay(
+    telemetry.sleepDuration || null,
+    pickSleepH,
+    fmtSleepDay,
+    "sleep"
+  );
   const distDisplay = resolveDisplay(
     telemetry.distanceKm > 0 ? String(telemetry.distanceKm) : null,
     pickDist,
-    fmtDistDay
+    fmtDistDay,
+    "steps"
   );
   const glucDisplay = resolveDisplay(
     telemetry.glucoseMgDl !== null ? String(telemetry.glucoseMgDl) : null,
     pickGluc,
-    fmtGlucDay
+    fmtGlucDay,
+    "glucose"
   );
 
   const hrHistory = historyPoints(pickHr, telemetry.restingHr);
@@ -231,7 +267,7 @@ export default function ActivityScreen() {
       series7d: hr7d,
       series30d: hr30d,
       recentReadings: [],
-      history: buildHistoryRows((d) => {
+      history: buildHistoryRows("heartRate", (d) => {
         if (!validNum(d.restingHr)) return null;
         const range =
           validNum(d.minHr) && validNum(d.maxHr) && d.minHr !== d.maxHr
@@ -252,7 +288,7 @@ export default function ActivityScreen() {
       series7d: spo27d,
       series30d: spo230d,
       recentReadings: [],
-      history: buildHistoryRows((d) => (validNum(d.avgSpo2) ? `${d.avgSpo2}%` : null)),
+      history: buildHistoryRows("spo2", (d) => (validNum(d.avgSpo2) ? `${d.avgSpo2}%` : null)),
     },
     bp: {
       id: "bp",
@@ -266,7 +302,7 @@ export default function ActivityScreen() {
       series7d: bp7d,
       series30d: bp30d,
       recentReadings: [],
-      history: buildHistoryRows((d) => {
+      history: buildHistoryRows("bloodPressure", (d) => {
         const v = fmtBpDay(d);
         return v ? `${v} mmHg` : null;
       }),
@@ -283,7 +319,7 @@ export default function ActivityScreen() {
       series7d: sleep7d,
       series30d: sleep30d,
       recentReadings: [],
-      history: buildHistoryRows(fmtSleepDay),
+      history: buildHistoryRows("sleep", fmtSleepDay),
     },
     steps: {
       id: "steps",
@@ -302,7 +338,7 @@ export default function ActivityScreen() {
       series7d: dist7d,
       series30d: dist30d,
       recentReadings: [],
-      history: buildHistoryRows((d) =>
+      history: buildHistoryRows("steps", (d) =>
         validNum(d.distanceKm) || validNum(d.steps)
           ? `${d.distanceKm} KM · ${d.steps.toLocaleString()} steps`
           : null
@@ -320,7 +356,7 @@ export default function ActivityScreen() {
       series7d: gluc7d,
       series30d: gluc30d,
       recentReadings: [],
-      history: buildHistoryRows((d) =>
+      history: buildHistoryRows("glucose", (d) =>
         validNum(d.bloodGlucose) ? `${d.bloodGlucose} mg/dL` : null
       ),
     },
@@ -332,10 +368,15 @@ export default function ActivityScreen() {
       if (!match) {
         throw new Error("Enter blood pressure as systolic/diastolic, e.g. 120/80.");
       }
-      await logManualVitalReading({
-        systolicBp: Number(match[1]),
-        diastolicBp: Number(match[2]),
-      });
+      const sys = Number(match[1]);
+      const dia = Number(match[2]);
+      const L = TELEMETRY_LIMITS;
+      if (sys < L.systolicBp.min || sys > L.systolicBp.max || dia < L.diastolicBp.min || dia > L.diastolicBp.max) {
+        throw new Error(
+          `BP must be ${L.systolicBp.min}-${L.systolicBp.max} / ${L.diastolicBp.min}-${L.diastolicBp.max} mmHg.`
+        );
+      }
+      await logManualVitalReading({ systolicBp: sys, diastolicBp: dia });
       setSelectedMetric(null);
       return;
     }
@@ -346,7 +387,7 @@ export default function ActivityScreen() {
     }
 
     if (id === "hr") await logManualVitalReading({ restingHr: Math.round(num) });
-    else if (id === "spo2") await logManualVitalReading({ spo2: Math.min(100, Math.round(num)) });
+    else if (id === "spo2") await logManualVitalReading({ spo2: Math.round(num) });
     else if (id === "glucose") await logManualVitalReading({ bloodGlucose: Math.round(num) });
     else if (id === "steps") await logManualVitalReading({ steps: Math.round(num) });
     setSelectedMetric(null);
@@ -362,16 +403,20 @@ export default function ActivityScreen() {
 
   const platformName = Platform.OS === "ios" ? "Apple Health" : "Health Connect";
 
-  const syncPillText = isSyncing
-    ? "Syncing..."
-    : isHealthConnected
-    ? platformName
-    : hasEverConnected
-    ? "Disconnected"
-    : "Connect Watch";
+  const conn = telemetry.connectionState;
+  const syncPillText = telemetryStatusLabel({
+    conn,
+    isSyncing,
+    isHealthConnected,
+    hasEverConnected,
+    connectedLabel: platformName,
+    neverConnectedLabel: "Connect Watch",
+  });
 
   const syncPillColor = isSyncing
     ? "#38BDF8"
+    : conn === "error"
+    ? "#EF4444"
     : isHealthConnected
     ? "#10B981"
     : "#F59E0B";
@@ -394,26 +439,13 @@ export default function ActivityScreen() {
           />
         }
       >
-        {/* ── Top Header: Patient Greeting, Sync Pill, Theme Switcher ──────── */}
+        {/* ── Top Header: Greeting + Sync Pill ──────── */}
         <View style={styles.headerRow}>
-          <View>
-            <Text
-              style={[
-                styles.greetingText,
-                { color: colors.textPrimary },
-              ]}
-            >
-              {patient.greetingName}
-            </Text>
-            <Text
-              style={[
-                styles.dateSubText,
-                { color: colors.textSecondary },
-              ]}
-            >
-              Today
-            </Text>
-          </View>
+          <Text
+            style={[styles.greetingText, { color: colors.textPrimary }]}
+          >
+            {patient.greetingName}
+          </Text>
 
           <View style={styles.headerRightRow}>
             {/* Interactive Telemetry Sync Pill */}
@@ -440,25 +472,6 @@ export default function ActivityScreen() {
               </Text>
             </TouchableOpacity>
 
-            {/* Strict Theme Toggle */}
-            <TouchableOpacity
-              accessibilityLabel="Toggle Theme"
-              onPress={toggleTheme}
-              activeOpacity={0.7}
-              style={[
-                styles.themeBtn,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "#CBD5E1",
-                },
-              ]}
-            >
-              {isDark ? (
-                <Sun size={16} color="#FBBF24" />
-              ) : (
-                <MoonStar size={16} color="#6366F1" />
-              )}
-            </TouchableOpacity>
           </View>
         </View>
 
@@ -607,11 +620,6 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: -0.5,
   },
-  dateSubText: {
-    fontSize: 13,
-    fontWeight: "500",
-    marginTop: 1,
-  },
   headerRightRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -634,14 +642,6 @@ const styles = StyleSheet.create({
   syncText: {
     fontSize: 12,
     fontWeight: "600",
-  },
-  themeBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
   },
   bentoGrid: {
     gap: 12,

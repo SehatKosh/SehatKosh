@@ -1,7 +1,10 @@
 import { Check, X } from "lucide-react-native";
 import { forwardRef, useImperativeHandle, useState } from "react";
 import {
+  KeyboardAvoidingView,
   Modal,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -91,6 +94,10 @@ export const AllergyModal = forwardRef<AllergyModalHandle, Props>(
         animationType="fade"
         onRequestClose={handleClose}
       >
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+        >
         <TouchableWithoutFeedback onPress={handleClose}>
           <View style={styles.backdrop}>
             <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
@@ -104,6 +111,11 @@ export const AllergyModal = forwardRef<AllergyModalHandle, Props>(
                   },
                 ]}
               >
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={false}
+                  contentContainerStyle={styles.scrollContent}
+                >
                 {/* Header */}
                 <View style={styles.headerRow}>
                   <View>
@@ -302,10 +314,12 @@ export const AllergyModal = forwardRef<AllergyModalHandle, Props>(
                   <Check size={16} color="#FFFFFF" />
                   <Text style={styles.saveBtnText}>Save Allergy</Text>
                 </TouchableOpacity>
+                </ScrollView>
               </View>
             </TouchableWithoutFeedback>
           </View>
         </TouchableWithoutFeedback>
+        </KeyboardAvoidingView>
       </Modal>
     );
   }
@@ -322,6 +336,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 28,
     borderTopWidth: 1,
     padding: 24,
+    maxHeight: "92%",
+  },
+  scrollContent: {
     gap: 16,
   },
   headerRow: {

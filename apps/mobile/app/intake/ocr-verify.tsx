@@ -32,9 +32,6 @@ import { usePatient } from "../../context/PatientContext";
 import { useTheme } from "../../context/ThemeContext";
 import {
   CreateEncounterPayload,
-  DEFAULT_PATIENT_ID,
-  saveEncounter,
-  uploadAttachment,
 } from "../../services/apiClient";
 import {
   buildNormativeFhirBundle,
@@ -85,12 +82,16 @@ export default function OcrVerifyScreen() {
     requestIds?: string;
     truncated?: string;
     structuredExtraction?: string;
+    doctorName?: string;
+    clinic?: string;
+    notes?: string;
   }>();
+  const visitNotes = (params.notes || "").trim();
 
   const sheetRef = useRef<BottomSheet>(null);
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, refreshRecords } = usePatient();
+  const { patient, saveRecordLocally } = usePatient();
 
   const isPdf = params.isPdf === "true";
   const pdfRasterized = params.pdfRasterized !== "false";
@@ -130,10 +131,10 @@ export default function OcrVerifyScreen() {
     params.rawOcrText || initialExtraction.clinical_notes || ""
   );
   const [doctorName, setDoctorName] = useState<string>(
-    initialExtraction.doctor_name || ""
+    params.doctorName || initialExtraction.doctor_name || ""
   );
   const [facilityName, setFacilityName] = useState<string>(
-    initialExtraction.facility_or_clinic || ""
+    params.clinic || initialExtraction.facility_or_clinic || ""
   );
   const [visitDate, setVisitDate] = useState<string>(
     initialExtraction.visit_date || new Date().toISOString().split("T")[0]
@@ -149,14 +150,14 @@ export default function OcrVerifyScreen() {
 
   useEffect(() => {
     setRawOcrText(params.rawOcrText || initialExtraction.clinical_notes || "");
-    setDoctorName(initialExtraction.doctor_name || "");
-    setFacilityName(initialExtraction.facility_or_clinic || "");
+    setDoctorName(params.doctorName || initialExtraction.doctor_name || "");
+    setFacilityName(params.clinic || initialExtraction.facility_or_clinic || "");
     setVisitDate(
       initialExtraction.visit_date || new Date().toISOString().split("T")[0]
     );
     setMedications(initialExtraction.medications);
     setLabObservations(initialExtraction.lab_observations);
-  }, [initialExtraction, params.rawOcrText]);
+  }, [initialExtraction, params.rawOcrText, params.doctorName, params.clinic]);
 
   const snapPoints = useMemo(() => ["62%", "94%"], []);
 
@@ -211,7 +212,7 @@ export default function OcrVerifyScreen() {
     setIsSaving(true);
 
     try {
-      const patientId = DEFAULT_PATIENT_ID;
+      const patientId = patient.id;
       const todayISO = new Date().toISOString().split("T")[0];
       const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(visitDate.trim())
         ? visitDate.trim()
@@ -268,7 +269,9 @@ export default function OcrVerifyScreen() {
         vitals_snapshot:
           updatedExtraction.vitals as unknown as Record<string, unknown>,
         soap_subjective:
-          updatedExtraction.chief_complaint_or_diagnosis.join(", ") ||
+          [visitNotes, updatedExtraction.chief_complaint_or_diagnosis.join(", ")]
+            .filter(Boolean)
+            .join(" — ") ||
           `Patient-confirmed ${updatedExtraction.document_type
             .toLowerCase()
             .replace("_", " ")} upload.`,
@@ -286,7 +289,9 @@ export default function OcrVerifyScreen() {
           "Follow clinical instructions from verified document.",
         soap_notes: {
           subjective:
-            updatedExtraction.chief_complaint_or_diagnosis.join(", ") ||
+            [visitNotes, updatedExtraction.chief_complaint_or_diagnosis.join(", ")]
+              .filter(Boolean)
+              .join(" — ") ||
             "Patient-confirmed OCR scan.",
           objective: rawOcrText.trim() || labsSummary,
           assessment: updatedExtraction.document_type,
@@ -295,24 +300,24 @@ export default function OcrVerifyScreen() {
         fhir_bundle: fhirBundle,
       };
 
-      const savedEncounter = await saveEncounter(payload);
-
+      // Local-first: saved on this phone only (shared=false). It is uploaded
+      // later only if the user turns on sharing for it (or its doctor).
       const attachmentUri = params.originalFileUri || params.imageUri;
-      if (attachmentUri) {
-        const defaultName = isPdf
-          ? `lab_report_${Date.now()}.pdf`
-          : `prescription_${Date.now()}.jpg`;
-        await uploadAttachment({
-          encounterId: savedEncounter.id,
-          fileUri: attachmentUri,
-          mimeType:
-            params.mimeType || (isPdf ? "application/pdf" : "image/jpeg"),
-          fileName: params.fileName || defaultName,
-          modalityCategory: isPdf ? "LAB_REPORT_PDF" : "PRESCRIPTION_IMAGE",
-        });
-      }
-
-      await refreshRecords();
+      const defaultName = isPdf
+        ? `lab_report_${Date.now()}.pdf`
+        : `prescription_${Date.now()}.jpg`;
+      await saveRecordLocally(payload, {
+        share: false,
+        attachment: attachmentUri
+          ? {
+              fileUri: attachmentUri,
+              mimeType:
+                params.mimeType || (isPdf ? "application/pdf" : "image/jpeg"),
+              fileName: params.fileName || defaultName,
+              modalityCategory: isPdf ? "LAB_REPORT_PDF" : "PRESCRIPTION_IMAGE",
+            }
+          : null,
+      });
 
       router.replace({
         pathname: "/(tabs)/records",
@@ -345,8 +350,10 @@ export default function OcrVerifyScreen() {
     params.imageUri,
     params.mimeType,
     params.fileName,
+    visitNotes,
     isPdf,
-    refreshRecords,
+    patient.id,
+    saveRecordLocally,
   ]);
 
   const renderFooter = useCallback(
@@ -401,7 +408,7 @@ export default function OcrVerifyScreen() {
               ]}
             >
               {isSaving
-                ? "Saving to EMR & S3 Vault..."
+                ? "Saving..."
                 : `Confirm & Save (${medications.length} meds · ${labObservations.length} labs)`}
             </Text>
           </TouchableOpacity>
@@ -473,7 +480,7 @@ export default function OcrVerifyScreen() {
               ]}
             >
               {!pdfRasterized
-                ? "PDF will be archived in S3 Vault. Enter or paste key notes below."
+                ? "Your PDF will be saved. Add any key notes below."
                 : "Tap to collapse verification sheet"}
             </Text>
           </View>
@@ -532,7 +539,7 @@ export default function OcrVerifyScreen() {
                   ]}
                 >
                   {isPdf && !pdfRasterized
-                    ? "Running in Expo Go — PDF rasterization is unavailable. The raw PDF will still upload to S3 Vault; type or paste notes below."
+                    ? "PDF preview isn't available here. Your PDF will still be saved; add any key notes below."
                     : isTruncated
                     ? "OCR output was truncated by length limit. Verify missing lines against the document."
                     : `${illegibleCount} [illegible] marker(s) detected in handwriting. Edit the bilingual text or fields below before saving.`}

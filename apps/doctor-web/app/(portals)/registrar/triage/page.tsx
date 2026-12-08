@@ -30,6 +30,8 @@ import {
   type TriageCalculateResponse,
 } from "@/lib/api-client";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
+import { getSessionProfile } from "@/lib/session";
 // Canonical facility and department IDs (PIMS)
 const DEFAULT_FACILITY_ID = "11111111-1111-1111-1111-111111111111";
 const DEPARTMENTS = [
@@ -41,7 +43,7 @@ export default function TriageIntakePage() {
   const { showToast } = useToast();
 
   // Patient Lookup state
-  const [cnicQuery, setCnicQuery] = useState("37405-1234567-1");
+  const [cnicQuery, setCnicQuery] = useState("");
   const [isSearchingPatient, setIsSearchingPatient] = useState(false);
   const [patient, setPatient] = useState<PatientDemographics | null>(null);
 
@@ -141,7 +143,7 @@ export default function TriageIntakePage() {
     setIsSubmitting(true);
     try {
       const selectedDept = DEPARTMENTS.find((d) => d.id === selectedDeptId);
-      const res = await enqueueTriagePatient(DEFAULT_FACILITY_ID, {
+      const res = await enqueueTriagePatient(getSessionProfile()?.facility_id || DEFAULT_FACILITY_ID, {
         patient_id: patient.id,
         department_id: selectedDeptId,
         triage_priority: triageResult.priority,
@@ -203,7 +205,7 @@ export default function TriageIntakePage() {
             <div className="h-6 w-6 rounded-md bg-emerald-100 flex items-center justify-center">
               <Activity className="h-3.5 w-3.5 text-emerald-700" />
             </div>
-            <h1 className="text-xl font-bold text-foreground">Triage Intake & Vitals Desk</h1>
+            <h1 className="text-xl font-bold text-foreground">Triage Intake & Vitals Desk{process.env.NEXT_PUBLIC_USE_MOCK === "true" && <DemoDataBadge className="ml-2 align-middle" />}</h1>
           </div>
           <p className="text-xs text-muted-foreground">
             PIMS Emergency & Outpatient Registrar · Real-time Deterministic Triage Scoring
@@ -281,6 +283,7 @@ export default function TriageIntakePage() {
 
             <form onSubmit={handleSearchPatient} className="flex gap-2">
               <Input
+                aria-label="Patient CNIC or MRN"
                 value={cnicQuery}
                 onChange={(e) => setCnicQuery(e.target.value)}
                 placeholder="Enter CNIC e.g. 37405-1234567-1"
@@ -371,6 +374,7 @@ export default function TriageIntakePage() {
                   Chief Complaint / Primary Symptom
                 </label>
                 <textarea
+                  aria-label="Chief complaint"
                   value={chiefComplaint}
                   onChange={(e) => setChiefComplaint(e.target.value)}
                   rows={4}
@@ -400,6 +404,7 @@ export default function TriageIntakePage() {
                 </label>
                 <Input
                   type="number"
+                  aria-label="Systolic BP (mmHg)"
                   value={vitals.bp_systolic ?? ""}
                   onChange={(e) => handleVitalChange("bp_systolic", e.target.value)}
                   placeholder="120"
@@ -415,6 +420,7 @@ export default function TriageIntakePage() {
                 </label>
                 <Input
                   type="number"
+                  aria-label="Diastolic BP (mmHg)"
                   value={vitals.bp_diastolic ?? ""}
                   onChange={(e) => handleVitalChange("bp_diastolic", e.target.value)}
                   placeholder="80"
@@ -432,6 +438,7 @@ export default function TriageIntakePage() {
                 </label>
                 <Input
                   type="number"
+                  aria-label="Pulse (bpm)"
                   value={vitals.pulse ?? ""}
                   onChange={(e) => handleVitalChange("pulse", e.target.value)}
                   placeholder="72"
@@ -450,6 +457,7 @@ export default function TriageIntakePage() {
                 <Input
                   type="number"
                   step="0.1"
+                  aria-label="Temperature (°F)"
                   value={vitals.temperature_f ?? ""}
                   onChange={(e) => handleVitalChange("temperature_f", e.target.value)}
                   placeholder="98.6"
@@ -467,6 +475,7 @@ export default function TriageIntakePage() {
                 </label>
                 <Input
                   type="number"
+                  aria-label="SpO2 (%)"
                   value={vitals.spo2 ?? ""}
                   onChange={(e) => handleVitalChange("spo2", e.target.value)}
                   placeholder="98"
@@ -482,6 +491,7 @@ export default function TriageIntakePage() {
                 </label>
                 <Input
                   type="number"
+                  aria-label="Respiratory rate (breaths/min)"
                   value={vitals.respiratory_rate ?? ""}
                   onChange={(e) => handleVitalChange("respiratory_rate", e.target.value)}
                   placeholder="16"
@@ -501,6 +511,7 @@ export default function TriageIntakePage() {
                   type="number"
                   min="3"
                   max="15"
+                  aria-label="GCS score"
                   value={vitals.gcs ?? ""}
                   onChange={(e) => handleVitalChange("gcs", e.target.value)}
                   placeholder="15"

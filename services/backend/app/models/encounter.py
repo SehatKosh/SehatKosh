@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import Date, DateTime, ForeignKey, String, Text
+from sqlalchemy import Date, DateTime, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON, UUID
@@ -17,6 +17,18 @@ if TYPE_CHECKING:
 
 class ClinicalEncounter(Base):
     __tablename__ = "clinical_encounters"
+    __table_args__ = (
+        # One telemetry summary row per patient per (client-local) day.
+        Index(
+            "uq_clinical_encounters_telemetry_daily",
+            "patient_id",
+            "encounter_date",
+            "encounter_class",
+            unique=True,
+            sqlite_where=text("encounter_class = 'TELEMETRY_SYNC'"),
+            postgresql_where=text("encounter_class = 'TELEMETRY_SYNC'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True).with_variant(PG_UUID(as_uuid=True), "postgresql"),

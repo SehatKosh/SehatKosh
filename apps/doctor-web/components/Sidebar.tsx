@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { clearSessionProfile } from "@/lib/session";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -134,7 +135,7 @@ export function Sidebar({ onCommandK }: SidebarProps) {
   const PortalIcon = activePortal.icon;
 
   const handleSignOut = () => {
-    document.cookie = "sehatkosh_role=; path=/; max-age=0";
+    clearSessionProfile();
     window.location.href = "/login";
   };
 

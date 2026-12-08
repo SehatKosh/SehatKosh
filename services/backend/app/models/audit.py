@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import DateTime, String
+from sqlalchemy import DateTime, String, event
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import UUID
@@ -28,3 +28,11 @@ class AuditLog(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+def _reject_mutation(mapper, connection, target):  # pragma: no cover - guard
+    raise RuntimeError("audit_logs is append-only; updates and deletes are forbidden")
+
+
+event.listen(AuditLog, "before_update", _reject_mutation)
+event.listen(AuditLog, "before_delete", _reject_mutation)

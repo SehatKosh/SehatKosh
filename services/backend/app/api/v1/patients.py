@@ -8,9 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.identity import require_profile
 from app.core.security import log_audit_event, require_active_consent
 from app.models.consent import ConsentGrant
 from app.models.patient import PatientProfile
+from app.models.profile import Profile
 from app.schemas.encounter import EncounterRead
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
@@ -47,7 +49,7 @@ class PatientDossierResponse(BaseModel):
     patient: PatientDemographics
     allergies: List[Any]
     encounters: List[EncounterRead]
-    consent: Dict[str, Any]
+    consent: Optional[Dict[str, Any]] = None
 
 
 # ─── Endpoints ───────────────────────────────────────────────────────────────
@@ -60,6 +62,9 @@ class PatientDossierResponse(BaseModel):
 async def search_patient_by_cnic(
     cnic: str = Query(..., description="Patient CNIC to search"),
     db: AsyncSession = Depends(get_db),
+    _caller: Profile = Depends(
+        require_profile("registrar", "doctor", "hospital_admin", "super_admin")
+    ),
 ) -> PatientDemographics:
     """
     Registrar search desk endpoint.
@@ -144,7 +149,7 @@ async def create_patient(
 async def get_patient_dossier(
     patient_id: UUID,
     request: Request,
-    consent: ConsentGrant = Depends(require_active_consent),
+    consent: Optional[ConsentGrant] = Depends(require_active_consent),
     db: AsyncSession = Depends(get_db),
 ) -> PatientDossierResponse:
     """
@@ -171,7 +176,7 @@ async def get_patient_dossier(
     client_ip = request.client.host if request.client else None
     await log_audit_event(
         db=db,
-        actor_id=str(consent.physician_id),
+        actor_id=str(consent.physician_id) if consent else str(patient_id),
         action_type="DOSSIER_VIEW",
         patient_id=str(patient_id),
         ip_address=client_ip,
@@ -193,10 +198,14 @@ async def get_patient_dossier(
         ),
         allergies=patient.allergies or [],
         encounters=encounters_read,
-        consent={
-            "grant_id": consent.id,
-            "status": consent.status,
-            "expires_at": consent.expires_at.isoformat() if consent.expires_at else None,
-            "is_break_glass": consent.is_break_glass,
-        },
+        consent=(
+            {
+                "grant_id": consent.id,
+                "status": consent.status,
+                "expires_at": consent.expires_at.isoformat() if consent.expires_at else None,
+                "is_break_glass": consent.is_break_glass,
+            }
+            if consent
+            else None
+        ),
     )

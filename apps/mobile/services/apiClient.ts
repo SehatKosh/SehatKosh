@@ -1,7 +1,12 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as FileSystem from "expo-file-system/legacy";
 import type {
   MedicationRequest,
   VitalSignObservation,
   FHIRBundle,
+  ProfilePickerItem,
+  ConsentRequest,
+  ConsentGrant,
 } from "@sehatkosh/types";
 import {
   ClinicalEncounter,
@@ -10,14 +15,116 @@ import {
   registerLiveEncounter,
   registerLiveEncounters,
 } from "./mockRecords";
+import {
+  FALLBACK_PROFILE_ID,
+  getActiveProfileId,
+  identityHeaders,
+} from "./session";
 
-const BASE_URL = (
-  process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000/api/v1"
-).replace(/\/+$/, "");
+export const API_URL_STORAGE_KEY = "@sehatkosh/api_server_url";
 
-export const DEFAULT_PATIENT_ID =
-  process.env.EXPO_PUBLIC_DEFAULT_PATIENT_ID ||
-  "33333333-3333-3333-3333-333333333331";
+function resolveDefaultApiUrl(): string {
+  const configured = (process.env.EXPO_PUBLIC_API_URL || "").trim();
+  const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u);
+
+  if (configured && !isLocal(configured)) {
+    return configured.replace(/\/+$/, "");
+  }
+
+  const peerUrl = (
+    process.env.EXPO_PUBLIC_SCRIBE_URL ||
+    process.env.EXPO_PUBLIC_AVI_URL ||
+    ""
+  ).trim();
+  const hostMatch = peerUrl.match(/^https?:\/\/([^:/]+)/i);
+  if (hostMatch && hostMatch[1] && !/^(localhost|127\.0\.0\.1)$/i.test(hostMatch[1])) {
+    return `http://${hostMatch[1]}:8000/api/v1`;
+  }
+
+  return (configured || "http://localhost:8000/api/v1").replace(/\/+$/, "");
+}
+
+export const DEFAULT_API_URL = resolveDefaultApiUrl();
+
+function normalizeApiBaseUrl(rawUrl: string): string {
+  let url = rawUrl.trim();
+  if (!url) return DEFAULT_API_URL;
+  if (!/^https?:\/\//i.test(url)) {
+    url = `http://${url}`;
+  }
+  url = url.replace(/\/+$/, "");
+  if (!/\/api\/v1$/i.test(url)) {
+    url = `${url}/api/v1`;
+  }
+  return url;
+}
+
+export async function getApiBaseUrl(): Promise<string> {
+  try {
+    const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
+    if (saved && saved.trim()) {
+      return normalizeApiBaseUrl(saved);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_API_URL;
+}
+
+export async function setApiBaseUrl(url: string): Promise<string> {
+  const normalized = normalizeApiBaseUrl(url);
+  await AsyncStorage.setItem(API_URL_STORAGE_KEY, normalized);
+  return normalized;
+}
+
+export async function resetApiBaseUrl(): Promise<string> {
+  await AsyncStorage.removeItem(API_URL_STORAGE_KEY);
+  return DEFAULT_API_URL;
+}
+
+export interface BackendHealthResult {
+  ready: boolean;
+  message: string;
+  latencyMs?: number;
+}
+
+export async function checkBackendHealth(
+  overrideUrl?: string
+): Promise<BackendHealthResult> {
+  const baseUrl = overrideUrl
+    ? normalizeApiBaseUrl(overrideUrl)
+    : await getApiBaseUrl();
+  const rootUrl = baseUrl.replace(/\/api\/v1$/i, "");
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const res = await fetch(`${rootUrl}/api/v1/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    const latencyMs = Date.now() - started;
+    if (res.ok) {
+      return { ready: true, message: `Connected (${latencyMs}ms)`, latencyMs };
+    }
+    return { ready: false, message: `HTTP ${res.status}`, latencyMs };
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    const raw = (err as Error)?.message || String(err);
+    const name = (err as Error)?.name || "";
+    const hostPort = rootUrl.replace(/^https?:\/\//i, "").split("/")[0];
+    let message = "Can't reach Records server. Check the URL and network.";
+    if (name === "AbortError" || /abort|cancel|timed?\s*out|timeout/i.test(raw)) {
+      message = "Records server timed out (5s)";
+    } else if (/ECONNREFUSED|failed to connect|connection refused|network request failed/i.test(raw)) {
+      message = `Can't reach Records server at ${hostPort}. Is it running?`;
+    } else {
+      console.warn("[apiClient] Records health check failed:", raw);
+    }
+    return { ready: false, message };
+  }
+}
+
+/** @deprecated legacy env fallback; requests use the selected profile (see services/session.ts). */
+export const DEFAULT_PATIENT_ID = FALLBACK_PROFILE_ID;
 
 // ─── Custom API Error Class ───────────────────────────────────────────────────
 
@@ -33,6 +140,73 @@ export class ApiError extends Error {
     this.detail = detail || message;
     this.code = code;
   }
+}
+
+/** True when the error means "backend unreachable" (network down / timeout), not a server rejection. */
+export function isOfflineError(err: unknown): boolean {
+  return err instanceof ApiError && (err.code === "OFFLINE" || err.code === "TIMEOUT");
+}
+
+async function readErrorDetail(response: Response, fallback: string): Promise<string> {
+  try {
+    const text = await response.text();
+    if (!text) return fallback;
+    try {
+      const j = JSON.parse(text) as { detail?: unknown };
+      if (typeof j.detail === "string") return j.detail;
+      if (j.detail) return JSON.stringify(j.detail);
+    } catch {
+      return text;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+/**
+ * Single request helper: one base URL (getApiBaseUrl), identity headers from the
+ * selected profile, AbortController timeout, and typed offline/timeout errors.
+ */
+export async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 15_000
+): Promise<T> {
+  const baseUrl = await getApiBaseUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...identityHeaders(),
+        ...((init.headers as Record<string, string>) || {}),
+      },
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    if ((err as Error)?.name === "AbortError") {
+      throw new ApiError(`Request timed out after ${Math.round(timeoutMs / 1000)}s`, 408, undefined, "TIMEOUT");
+    }
+    throw new ApiError(
+      (err as Error)?.message || "Could not reach the SehatKosh server.",
+      0,
+      undefined,
+      "OFFLINE"
+    );
+  }
+  clearTimeout(timer);
+  if (!response.ok) {
+    const detail = await readErrorDetail(response, `HTTP ${response.status}`);
+    throw new ApiError(detail, response.status, detail, `HTTP_${response.status}`);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
 }
 
 // ─── Encounter & Attachment Data Payloads ─────────────────────────────────────
@@ -174,13 +348,18 @@ export function mapEncounterToClinicalEncounter(
           | undefined;
         const dosageText = dosageList?.[0]?.text ?? "";
         const parts = dosageText.split(" — ");
+        // Empty parts are dropped when the text is built, so positions are only
+        // reliable with 3+ parts; otherwise show the stored text as is.
+        const positional = parts.length >= 3;
 
         medications.push({
           name: medName,
           form: "Prescription",
-          strength: parts[0] || "Standard",
-          frequency: parts[1] || "As directed",
-          duration: parts[2] || "As prescribed",
+          strength: positional ? parts[0] : "Standard",
+          frequency: positional ? parts[1] : dosageText || "As directed",
+          duration: positional
+            ? parts.slice(2).join(" — ")
+            : "As prescribed",
         });
       } else if (res.resourceType === "Observation") {
         const code = res.code as Record<string, unknown> | undefined;
@@ -267,10 +446,8 @@ export function mapEncounterToClinicalEncounter(
   return {
     id: enc.id,
     doctor: enc.physician_name || "Self-Logged / Attending Physician",
-    specialty:
-      enc.source_type === "PATIENT_MOBILE_OCR"
-        ? "OCR Digitized"
-        : "General Practice",
+    // No invented specialty: blank hides the badge (records.tsx specialtyBadgeLabel).
+    specialty: enc.source_type === "PATIENT_MOBILE_OCR" ? "OCR Digitized" : "",
     facility: enc.facility_name || "SehatKosh Mobile Intake",
     date: formatReadableDate(enc.encounter_date),
     dateISO: enc.encounter_date,
@@ -299,27 +476,11 @@ export function mapEncounterToClinicalEncounter(
 
 // ─── API Functions ────────────────────────────────────────────────────────────
 
-export const getMedications = async (): Promise<MedicationRequest[]> => {
-  const response = await fetch(`${BASE_URL}/prescriptions`);
-  if (!response.ok) {
-    throw new ApiError(
-      `Failed to fetch prescriptions (HTTP ${response.status})`,
-      response.status
-    );
-  }
-  return response.json();
-};
+export const getMedications = (): Promise<MedicationRequest[]> =>
+  apiFetch<MedicationRequest[]>("/prescriptions");
 
-export const getVitals = async (): Promise<VitalSignObservation[]> => {
-  const response = await fetch(`${BASE_URL}/vitals`);
-  if (!response.ok) {
-    throw new ApiError(
-      `Failed to fetch vitals (HTTP ${response.status})`,
-      response.status
-    );
-  }
-  return response.json();
-};
+export const getVitals = (): Promise<VitalSignObservation[]> =>
+  apiFetch<VitalSignObservation[]>("/vitals");
 
 /**
  * Persists a finalized clinical encounter and its FHIR bundle to POST /api/v1/encounters.
@@ -327,14 +488,16 @@ export const getVitals = async (): Promise<VitalSignObservation[]> => {
 export const saveEncounter = async (
   payload: CreateEncounterPayload
 ): Promise<EncounterResponse> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 20_000);
 
   try {
-    const response = await fetch(`${BASE_URL}/encounters`, {
+    const response = await fetch(`${baseUrl}/encounters`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...identityHeaders(),
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -367,16 +530,32 @@ export const saveEncounter = async (
     if ((err as Error)?.name === "AbortError") {
       throw new ApiError(
         "Network Timeout: Save encounter request timed out.",
-        408
+        408,
+        undefined,
+        "TIMEOUT"
       );
     }
     throw new ApiError(
       (err as Error)?.message ||
         "Failed to persist clinical encounter to database.",
-      0
+      0,
+      undefined,
+      "OFFLINE"
     );
   }
 };
+
+async function ensureLocalFileUri(uri: string, fileName: string): Promise<string> {
+  if (/^file:\/\//i.test(uri)) return uri;
+  if (uri.startsWith("/")) return `file://${uri}`;
+  if (/^content:\/\//i.test(uri) && FileSystem.cacheDirectory) {
+    const ext = fileName.includes(".") ? fileName.split(".").pop() : "jpg";
+    const target = `${FileSystem.cacheDirectory}attach-${Date.now()}.${ext}`;
+    await FileSystem.copyAsync({ from: uri, to: target });
+    return target;
+  }
+  return uri;
+}
 
 /**
  * Uploads the original prescription photo or PDF document to POST /api/v1/attachments/upload.
@@ -388,42 +567,53 @@ export const uploadAttachment = async (params: {
   fileName: string;
   modalityCategory: "PRESCRIPTION_IMAGE" | "LAB_REPORT_PDF";
 }): Promise<AttachmentUploadResponse> => {
-  const formData = new FormData();
-  formData.append("encounter_id", params.encounterId);
-  formData.append("modality_category", params.modalityCategory);
-  formData.append("file", {
-    uri: params.fileUri,
-    name: params.fileName,
-    type: params.mimeType,
-  } as unknown as Blob);
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30_000);
+  const baseUrl = await getApiBaseUrl();
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    const response = await fetch(`${BASE_URL}/attachments/upload`, {
-      method: "POST",
-      body: formData,
-      signal: controller.signal,
+    const localUri = await ensureLocalFileUri(params.fileUri, params.fileName);
+    const uploadPromise = FileSystem.uploadAsync(
+      `${baseUrl}/attachments/upload`,
+      localUri,
+      {
+        httpMethod: "POST",
+        uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+        fieldName: "file",
+        mimeType: params.mimeType,
+        headers: identityHeaders(),
+        parameters: {
+          encounter_id: params.encounterId,
+          modality_category: params.modalityCategory,
+        },
+      }
+    );
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error("Network Timeout: Attachment upload timed out.");
+        err.name = "AbortError";
+        reject(err);
+      }, 30_000);
     });
 
-    clearTimeout(timeoutId);
+    const response = await Promise.race([uploadPromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
 
-    if (!response.ok) {
+    const ok = response.status >= 200 && response.status < 300;
+    if (!ok) {
       let errorDetail = `Attachment upload failed (HTTP ${response.status})`;
       try {
-        const errJson = await response.json();
+        const errJson = JSON.parse(response.body) as { detail?: string };
         errorDetail = errJson.detail || errorDetail;
       } catch {
-        const text = await response.text().catch(() => "");
-        if (text) errorDetail = text;
+        if (response.body) errorDetail = response.body;
       }
       throw new ApiError(errorDetail, response.status, errorDetail);
     }
 
-    return (await response.json()) as AttachmentUploadResponse;
+    return JSON.parse(response.body) as AttachmentUploadResponse;
   } catch (err: unknown) {
-    clearTimeout(timeoutId);
+    if (timer) clearTimeout(timer);
     if (err instanceof ApiError) throw err;
     if ((err as Error)?.name === "AbortError") {
       throw new ApiError(
@@ -443,14 +633,16 @@ export const uploadAttachment = async (params: {
  * Maps the relational response to mobile ClinicalEncounter cards and registers them into the live cache.
  */
 export const getPatientEncounters = async (
-  patientId: string = DEFAULT_PATIENT_ID
+  patientId: string = getActiveProfileId()
 ): Promise<ClinicalEncounter[]> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
 
   try {
-    const response = await fetch(`${BASE_URL}/encounters/patient/${patientId}`, {
+    const response = await fetch(`${baseUrl}/encounters/patient/${patientId}`, {
       headers: {
+        ...identityHeaders(),
         "X-Patient-Id": patientId,
       },
       signal: controller.signal,
@@ -480,13 +672,17 @@ export const getPatientEncounters = async (
     if ((err as Error)?.name === "AbortError") {
       throw new ApiError(
         "Network Timeout: Patient encounter request timed out.",
-        408
+        408,
+        undefined,
+        "TIMEOUT"
       );
     }
     throw new ApiError(
       (err as Error)?.message ||
         "Could not connect to SehatKosh backend API.",
-      0
+      0,
+      undefined,
+      "OFFLINE"
     );
   }
 };
@@ -496,14 +692,16 @@ export const getPatientEncounters = async (
  */
 export const getEncounterDetails = async (
   encounterId: string,
-  patientId: string = DEFAULT_PATIENT_ID
+  patientId: string = getActiveProfileId()
 ): Promise<ClinicalEncounter> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
 
   try {
-    const response = await fetch(`${BASE_URL}/encounters/${encounterId}`, {
+    const response = await fetch(`${baseUrl}/encounters/${encounterId}`, {
       headers: {
+        ...identityHeaders(),
         "X-Patient-Id": patientId,
       },
       signal: controller.signal,
@@ -532,7 +730,7 @@ export const getEncounterDetails = async (
 };
 
 export const listSessions = async (): Promise<ClinicalSession[]> => {
-  const encounters = await getPatientEncounters(DEFAULT_PATIENT_ID);
+  const encounters = await getPatientEncounters(getActiveProfileId());
   return encounters.map((enc) => ({
     id: enc.id,
     doctor: enc.doctor,
@@ -565,13 +763,15 @@ export interface TelemetrySummaryApiResponse {
 export const upsertDailyTelemetry = async (
   payload: DailyTelemetryUpsertPayload
 ): Promise<void> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(`${BASE_URL}/telemetry/daily`, {
+    const response = await fetch(`${baseUrl}/telemetry/daily`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...identityHeaders(),
         "X-Patient-Id": payload.patient_id,
       },
       body: JSON.stringify(payload),
@@ -588,15 +788,20 @@ export const upsertDailyTelemetry = async (
   }
 };
 
+/** Device-local calendar date (YYYY-MM-DD); the backend summary window ends on this day. */
+const localYmd = (d: Date = new Date()): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 export const getTelemetrySummary = async (
-  patientId: string = DEFAULT_PATIENT_ID,
+  patientId: string = getActiveProfileId(),
   days = 7
 ): Promise<TelemetrySummaryApiResponse> => {
+  const baseUrl = await getApiBaseUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(`${BASE_URL}/telemetry/${patientId}/summary?days=${days}`, {
-      headers: { "X-Patient-Id": patientId },
+    const response = await fetch(`${baseUrl}/telemetry/${patientId}/summary?days=${days}&as_of=${localYmd()}`, {
+      headers: { ...identityHeaders(), "X-Patient-Id": patientId },
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
@@ -610,3 +815,61 @@ export const getTelemetrySummary = async (
     throw new ApiError((err as Error)?.message || "Telemetry summary fetch failed.", 0);
   }
 };
+
+// ─── Profiles (login picker) ──────────────────────────────────────────────────
+
+export type ProfileListItem = ProfilePickerItem;
+
+export interface ProfileDetail extends ProfileListItem {
+  facility_id?: string | null;
+  specialty?: string | null;
+  is_demo: boolean;
+  mrn?: string | null;
+  age?: number | null;
+  gender?: string | null;
+  blood_group?: string | null;
+  allergies: string[];
+}
+
+export const listProfiles = (): Promise<ProfileListItem[]> =>
+  apiFetch<ProfileListItem[]>("/profiles", {}, 8_000);
+
+export const getProfileDetail = (profileId: string): Promise<ProfileDetail> =>
+  apiFetch<ProfileDetail>(`/profiles/${profileId}`, {}, 8_000);
+
+/** Known doctor profiles (used to discover Break-Glass grants that have no ConsentRequest row). */
+export const listDoctorProfiles = async (): Promise<ProfileListItem[]> =>
+  (await listProfiles()).filter((p) => p.role === "doctor");
+
+// ─── Consent (polling requests + grants) ──────────────────────────────────────
+
+export type ConsentRequestDto = ConsentRequest;
+
+export type ConsentGrantDto = ConsentGrant;
+
+export interface ConsentCheckDto {
+  active: boolean;
+  grant_id?: string | null;
+  expires_at?: string | null;
+  is_break_glass?: boolean;
+  message?: string;
+}
+
+export const listConsentRequests = (patientId: string): Promise<ConsentRequestDto[]> =>
+  apiFetch<ConsentRequestDto[]>(`/consent/requests?patient_id=${encodeURIComponent(patientId)}`, {}, 10_000);
+
+export const checkConsent = (patientId: string, physicianId: string): Promise<ConsentCheckDto> =>
+  apiFetch<ConsentCheckDto>(
+    `/consent/check?patient_id=${encodeURIComponent(patientId)}&physician_id=${encodeURIComponent(physicianId)}`,
+    {},
+    10_000
+  );
+
+export const approveConsentRequest = (requestId: string): Promise<ConsentGrantDto> =>
+  apiFetch<ConsentGrantDto>(`/consent/requests/${requestId}/approve`, { method: "POST" });
+
+export const denyConsentRequest = (requestId: string): Promise<ConsentRequestDto> =>
+  apiFetch<ConsentRequestDto>(`/consent/requests/${requestId}/deny`, { method: "POST" });
+
+export const revokeConsentGrant = (grantId: string): Promise<ConsentGrantDto> =>
+  apiFetch<ConsentGrantDto>(`/consent/grants/${grantId}/revoke`, { method: "POST" });

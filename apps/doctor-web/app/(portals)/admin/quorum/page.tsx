@@ -23,6 +23,7 @@ import {
 import { MOCK_QUORUM_ACTIONS } from "@/lib/mockData";
 import { formatDateTime, cn } from "@/lib/utils";
 
+import { DemoDataBadge } from "@/components/BackendStatus";
 export default function QuorumSecurityPage() {
   const [actions, setActions] = useState<QuorumAction[]>(MOCK_QUORUM_ACTIONS);
   const [loading, setLoading] = useState(false);
@@ -36,7 +37,7 @@ export default function QuorumSecurityPage() {
   const [newJustification, setNewJustification] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, _type: "info" | "error" = "info") => {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
   };
@@ -62,7 +63,8 @@ export default function QuorumSecurityPage() {
     try {
       const result = await submitQuorumVote(id, "APPROVE");
       if (result.error) {
-        showToast(`Vote recorded locally: ${result.error}`);
+        showToast(`Vote failed: ${result.error}`, "error");
+        return;
       } else {
         showToast("Quorum vote recorded: APPROVE. Status updated.");
       }
@@ -84,7 +86,7 @@ export default function QuorumSecurityPage() {
       );
     } catch (err) {
       console.error("Co-sign error:", err);
-      showToast("Co-sign recorded in local session.");
+      showToast("Co-sign failed.", "error");
     } finally {
       setConfirmingId(null);
       setLoading(false);
@@ -96,7 +98,8 @@ export default function QuorumSecurityPage() {
     try {
       const result = await submitQuorumVote(id, "REJECT");
       if (result.error) {
-        showToast(`Rejection recorded: ${result.error}`);
+        showToast(`Rejection failed: ${result.error}`, "error");
+        return;
       } else {
         showToast("Quorum vote recorded: REJECT. Action cancelled.");
       }
@@ -106,7 +109,7 @@ export default function QuorumSecurityPage() {
       );
     } catch (err) {
       console.error("Rejection error:", err);
-      showToast("Action cancelled.");
+      showToast("Rejection failed.", "error");
     } finally {
       setConfirmingId(null);
       setLoading(false);
@@ -134,6 +137,8 @@ export default function QuorumSecurityPage() {
         setNewTargetId("");
         setNewJustification("");
         loadActions();
+      } else {
+        showToast(res.error || "Failed to create quorum action.", "error");
       }
     } catch (err) {
       console.error("Create quorum error:", err);
@@ -164,7 +169,7 @@ export default function QuorumSecurityPage() {
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-foreground">Multi-Admin Quorum Security</h1>
+              <h1 className="text-xl font-bold text-foreground">Multi-Admin Quorum Security<DemoDataBadge className="ml-2 align-middle" /></h1>
               <p className="text-xs text-muted-foreground">
                 FR-SEC-01 Compliant · 2-of-3 Super Administrator Cryptographic Multi-Signatures Required
               </p>

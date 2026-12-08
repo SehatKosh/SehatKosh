@@ -114,12 +114,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useToast() {
+export function useToast(): ToastContextType {
   const context = useContext(ToastContext);
   if (!context) {
     // Fallback if used outside ToastProvider
     return {
-      showToast: (msg: string) => console.log("Toast:", msg),
+      showToast: (msg: string, type?: ToastType) => console.log(`Toast [${type ?? "info"}]:`, msg),
       safeExecute: async <T,>(fn: () => Promise<T> | T) => {
         try {
           return await fn();

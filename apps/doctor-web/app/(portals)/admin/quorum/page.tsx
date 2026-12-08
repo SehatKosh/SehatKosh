@@ -37,7 +37,7 @@ export default function QuorumSecurityPage() {
   const [newJustification, setNewJustification] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, _type: "info" | "error" = "info") => {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
   };

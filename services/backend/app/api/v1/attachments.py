@@ -20,9 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import log_audit_event, require_active_consent
+from app.core.identity import require_profile
+from app.core.security import find_active_grant, log_audit_event, require_active_consent
 from app.models.attachment import ClinicalAttachment
 from app.models.encounter import ClinicalEncounter
+from app.models.profile import Profile
 from app.schemas.attachment import AttachmentRead, PresignedUrlResponse
 from app.services.vault import (
     MAX_FILE_SIZE,
@@ -48,6 +50,7 @@ async def upload_attachment(
     modality_category: str = Form("PRESCRIPTION_IMAGE"),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
+    caller: Profile = Depends(require_profile("patient", "doctor")),
 ) -> AttachmentRead:
     """
     Validates magic bytes, computes SHA-256, and stores in S3 vault.
@@ -96,6 +99,16 @@ async def upload_attachment(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Target clinical encounter not found",
         )
+    # Patients may attach only to their own records; doctors need an active consent.
+    if caller.role == "patient":
+        allowed = caller.id == encounter.patient_id
+    else:
+        allowed = await find_active_grant(db, encounter.patient_id, caller.id) is not None
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No access to this encounter's patient record",
+        )
 
     attachment_id = uuid.uuid4()
     sha256 = compute_sha256(file_bytes)
@@ -111,11 +124,16 @@ async def upload_attachment(
         facility_id=encounter.facility_id,
     )
 
-    await upload_attachment_to_vault(
+    stored = await upload_attachment_to_vault(
         s3_key=s3_key,
         file_bytes=file_bytes,
         mime_type=mime_type,
     )
+    if not stored:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document vault unavailable, try again later",
+        )
 
     attachment = ClinicalAttachment(
         id=attachment_id,
@@ -128,7 +146,7 @@ async def upload_attachment(
         mime_type=mime_type,
         file_size_bytes=file_size,
         sha256_hash=sha256,
-        uploaded_by_role="DOCTOR",
+        uploaded_by_role=caller.role.upper(),
     )
     db.add(attachment)
     await db.commit()
@@ -137,7 +155,7 @@ async def upload_attachment(
     client_ip = request.client.host if request.client else None
     await log_audit_event(
         db=db,
-        actor_id="CLINICAL_STAFF",
+        actor_id=str(caller.id),
         action_type="ATTACHMENT_UPLOAD",
         patient_id=str(encounter.patient_id),
         ip_address=client_ip,

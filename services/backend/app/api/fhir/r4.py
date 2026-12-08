@@ -109,12 +109,23 @@ async def get_fhir_capability_statement() -> Dict[str, Any]:
 )
 async def get_fhir_patient_by_id(
     patient_id: UUID,
+    physician_id: Optional[UUID] = Query(None),
+    x_patient_id: Optional[UUID] = Header(None, alias="X-Patient-Id"),
+    x_physician_id: Optional[UUID] = Header(None, alias="X-Physician-Id"),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """
     Normative FHIR R4 Patient resource.
     Demographics sandbox: returns identifiers (MRN & masked CNIC) and non-clinical metadata.
+    Guarded by active consent session or patient self-ownership.
     """
+    await require_active_consent(
+        patient_id=patient_id,
+        physician_id=physician_id,
+        x_patient_id=x_patient_id,
+        db=db,
+        x_physician_id=x_physician_id,
+    )
     stmt = select(PatientProfile).where(PatientProfile.id == patient_id)
     res = await db.execute(stmt)
     patient = res.scalars().first()

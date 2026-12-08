@@ -228,7 +228,7 @@ async def test_invalid_external_payload_quarantined_as_failed(client: AsyncClien
 
 
 @pytest.mark.asyncio
-async def test_attachment_vault_magic_bytes_and_dicom_gate(client: AsyncClient):
+async def test_attachment_vault_magic_bytes_and_dicom_gate(client: AsyncClient, monkeypatch):
     """
     1. Rejects fake .pdf shell script with 400 (magic bytes check).
     2. Rejects RADIOLOGY_DICOM when flag is disabled with 400.
@@ -251,12 +251,19 @@ async def test_attachment_vault_magic_bytes_and_dicom_gate(client: AsyncClient):
         session.add(enc)
         await session.commit()
 
+    async def _stored(**_kw):
+        return True
+
+    monkeypatch.setattr("app.api.v1.attachments.upload_attachment_to_vault", _stored)
+    owner = {"X-Patient-Id": str(PATIENT_1_ID)}
+
     # 1. Fake PDF (contains bash script)
     fake_pdf = b"#!/bin/bash\necho 'Trojan Script'\n"
     bad_upload = await client.post(
         "/api/v1/attachments/upload",
         data={"encounter_id": str(enc_id), "modality_category": "LAB_REPORT_PDF"},
         files={"file": ("lab.pdf", fake_pdf, "application/pdf")},
+        headers=owner,
     )
     assert bad_upload.status_code == 400
     assert "fails binary signature validation" in bad_upload.json()["detail"]
@@ -267,6 +274,7 @@ async def test_attachment_vault_magic_bytes_and_dicom_gate(client: AsyncClient):
         "/api/v1/attachments/upload",
         data={"encounter_id": str(enc_id), "modality_category": "RADIOLOGY_DICOM"},
         files={"file": ("scan.dcm", valid_dicom_dummy, "application/dicom")},
+        headers=owner,
     )
     assert dicom_upload.status_code == 400
     assert "Large modality uploads (RADIOLOGY_DICOM) are currently disabled" in dicom_upload.json()["detail"]
@@ -277,6 +285,7 @@ async def test_attachment_vault_magic_bytes_and_dicom_gate(client: AsyncClient):
         "/api/v1/attachments/upload",
         data={"encounter_id": str(enc_id), "modality_category": "LAB_REPORT_PDF"},
         files={"file": ("valid_lab.pdf", valid_pdf, "application/pdf")},
+        headers=owner,
     )
     assert good_upload.status_code == 201
     att_data = good_upload.json()
@@ -294,6 +303,68 @@ async def test_attachment_vault_magic_bytes_and_dicom_gate(client: AsyncClient):
     url_data = url_resp.json()
     assert "presigned_url" in url_data
     assert url_data["expires_in_seconds"] == 900
+
+
+async def _make_encounter(patient_id):
+    enc_id = uuid.uuid4()
+    async with TestAsyncSession() as session:
+        session.add(ClinicalEncounter(
+            id=enc_id,
+            patient_id=patient_id,
+            facility_id=PIMS_ID,
+            physician_name="Dr. Tariq",
+            facility_name="PIMS",
+            encounter_date=date.today(),
+            fhir_bundle={"resourceType": "Bundle", "type": "document", "entry": []},
+            status="FINALIZED",
+        ))
+        await session.commit()
+    return enc_id
+
+
+VALID_PDF = b"%PDF-1.4\n1 0 obj\n<< /Title (Lab Test) >>\nendobj\ntrailer\n<<>>\n%%EOF"
+
+
+@pytest.mark.asyncio
+async def test_attachment_upload_requires_owner_identity(client: AsyncClient):
+    """Anonymous upload is 401; a patient attaching to someone else's encounter is 403."""
+    enc_id = await _make_encounter(PATIENT_2_ID)
+    form = {"encounter_id": str(enc_id), "modality_category": "LAB_REPORT_PDF"}
+    anon = await client.post(
+        "/api/v1/attachments/upload", data=form,
+        files={"file": ("a.pdf", VALID_PDF, "application/pdf")},
+    )
+    assert anon.status_code == 401
+    other = await client.post(
+        "/api/v1/attachments/upload", data=form,
+        files={"file": ("a.pdf", VALID_PDF, "application/pdf")},
+        headers={"X-Patient-Id": str(PATIENT_1_ID)},
+    )
+    assert other.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_attachment_upload_vault_down_returns_503_without_row(client: AsyncClient, monkeypatch):
+    """If the vault cannot store the object, no attachment row is written (no silent loss)."""
+    from app.models.attachment import ClinicalAttachment
+
+    async def _down(**_kw):
+        return False
+
+    monkeypatch.setattr("app.api.v1.attachments.upload_attachment_to_vault", _down)
+    enc_id = await _make_encounter(PATIENT_1_ID)
+    resp = await client.post(
+        "/api/v1/attachments/upload",
+        data={"encounter_id": str(enc_id), "modality_category": "LAB_REPORT_PDF"},
+        files={"file": ("a.pdf", VALID_PDF, "application/pdf")},
+        headers={"X-Patient-Id": str(PATIENT_1_ID)},
+    )
+    assert resp.status_code == 503
+    async with TestAsyncSession() as session:
+        rows = (await session.execute(
+            select(ClinicalAttachment).where(ClinicalAttachment.encounter_id == enc_id)
+        )).scalars().all()
+    assert rows == []
 
 
 @pytest.mark.asyncio
@@ -479,3 +550,19 @@ async def test_encounter_finalize(client: AsyncClient):
     data = resp.json()
     assert data["status"] == "FINALIZED"
     assert data["finalized_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_fhir_patient_read_requires_identity(client: AsyncClient):
+    """GET /fhir/R4/Patient/{id}: 401 anonymous, 200 for the owner, 403 for another patient."""
+    url = f"/fhir/R4/Patient/{PATIENT_1_ID}"
+    anon = await client.get(url)
+    own = await client.get(url, headers={"X-Patient-Id": str(PATIENT_1_ID)})
+    other = await client.get(
+        f"/fhir/R4/Patient/{PATIENT_2_ID}",
+        headers={"X-Patient-Id": str(PATIENT_1_ID)},
+    )
+    assert anon.status_code == 401
+    assert own.status_code == 200
+    assert own.json()["id"] == str(PATIENT_1_ID)
+    assert other.status_code == 403

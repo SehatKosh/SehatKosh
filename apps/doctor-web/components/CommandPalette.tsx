@@ -7,6 +7,7 @@ import { Search, ArrowRight, User } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { MOCK_PATIENTS } from "@/lib/mockData";
+import { fetchDoctorQueue } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 
 interface CommandPaletteProps {
@@ -20,7 +21,16 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const results = MOCK_PATIENTS.filter(
+  // Live mode: search the doctor's own consented queue (mock list only in demo mode).
+  const [source, setSource] = useState<{ id: string; name: string; medicalId: string; phone: string; initials: string; age?: number; gender?: string }[]>(MOCK_PATIENTS);
+  useEffect(() => {
+    if (!open || process.env.NEXT_PUBLIC_USE_MOCK === "true") return;
+    fetchDoctorQueue()
+      .then((q) => setSource(q.map((i) => ({ id: i.patientId, name: i.patientName || "", medicalId: i.patientMrn || "", phone: "", initials: (i.patientName || "?").slice(0, 2).toUpperCase() }))))
+      .catch(() => setSource([]));
+  }, [open]);
+
+  const results = source.filter(
     (p) =>
       p.name.toLowerCase().includes(query.toLowerCase()) ||
       p.medicalId.toLowerCase().includes(query.toLowerCase()) ||
@@ -54,7 +64,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const handleSelect = useCallback(
     (patientId: string) => {
       onOpenChange(false);
-      router.push(`/patients/${patientId}`);
+      router.push(`/doctor/patients/${patientId}`);
     },
     [router, onOpenChange]
   );
@@ -120,7 +130,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     <div className="flex-1 min-w-0">
                       <p className="font-medium truncate">{patient.name}</p>
                       <p className="text-xs text-muted-foreground font-mono">
-                        {patient.medicalId} • {patient.age} Y • {patient.gender}
+                        {[patient.medicalId, patient.age ? `${patient.age} Y` : "", patient.gender].filter(Boolean).join(" • ")}
                       </p>
                     </div>
                     <ArrowRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />

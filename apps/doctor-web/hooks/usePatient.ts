@@ -32,7 +32,7 @@ export function usePatient(patientId: string, physicianId: string = currentProfi
         initials: "PT",
         age: dossierRes.patient?.age || 30,
         gender: (dossierRes.patient?.gender === "Female" ? "Female" : "Male") as "Male" | "Female",
-        bloodGroup: dossierRes.patient?.blood_group || "O+",
+        bloodGroup: dossierRes.patient?.blood_group || "—",
         medicalId: dossierRes.patient?.mrn || `MRN-${patientId.slice(0, 8)}`,
         phone: dossierRes.patient?.phone_masked || "+92 300 0000000",
         allergies: [],
@@ -64,17 +64,60 @@ export function usePatient(patientId: string, physicianId: string = currentProfi
 
       // If encounters were returned from live backend, map or merge
       const liveEncounters = (dossierRes.encounters && dossierRes.encounters.length > 0)
-        ? dossierRes.encounters.map((enc: any, idx: number) => ({
-            id: enc.id || `live-enc-${idx}`,
-            patientId,
-            type: "prescription" as const,
-            date: enc.encounter_date || enc.created_at || new Date().toISOString(),
-            physician: enc.physician_name || "Treating Physician",
-            clinic: enc.facility_name || "Hospital Facility",
-            summary: enc.soap_notes?.assessment || "Clinical encounter recorded",
-            drugs: enc.fhir_bundle?.entry?.map((e: any) => e.resource?.medicationCodeableConcept?.text).filter(Boolean) || [],
-            soap: enc.soap_notes,
-          }))
+        ? dossierRes.encounters.map((enc: any, idx: number) => {
+            const meds = (enc.fhir_bundle?.entry || [])
+              .map((e: any) => e.resource)
+              .filter((r: any) => r?.resourceType === "MedicationRequest" && r.medicationCodeableConcept?.text);
+            const sn = enc.soap_notes || {};
+            const assess = enc.soap_assessment || {};
+            // encounter_date is a calendar date: parse it as local midnight (not UTC) and
+            // only borrow the time from created_at when it falls on that same local day.
+            const created = enc.created_at ? new Date(enc.created_at) : null;
+            const localDay = created
+              ? `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, "0")}-${String(created.getDate()).padStart(2, "0")}`
+              : "";
+            const date = !enc.encounter_date
+              ? enc.created_at || new Date().toISOString()
+              : localDay === enc.encounter_date
+              ? enc.created_at
+              : `${enc.encounter_date}T00:00:00`;
+            return {
+              id: enc.id || `live-enc-${idx}`,
+              patientId,
+              type: (enc.encounter_class === "TELEMETRY_SYNC"
+                ? "wearable_summary"
+                : meds.length > 0
+                ? "prescription"
+                : "soap_note") as Encounter["type"],
+              date,
+              physician: enc.physician_name || "Treating Physician",
+              clinic: enc.facility_name || "Hospital Facility",
+              summary: sn.assessment || assess.clinical_impression || assess.summary || enc.soap_subjective || "Clinical encounter recorded",
+              drugs: meds.map((r: any) => r.medicationCodeableConcept.text),
+              medicationDetails: meds.map((r: any) => ({
+                name: r.medicationCodeableConcept.text,
+                dosage: r.dosageInstruction?.[0]?.text || "",
+              })),
+              labDetails: (enc.fhir_bundle?.entry || [])
+                .map((e: any) => e.resource)
+                .filter((r: any) => r?.resourceType === "Observation" && r.category?.some((c: any) => c.coding?.some((cd: any) => cd.code === "laboratory")))
+                .map((r: any) => ({
+                  name: r.code?.text || "Lab",
+                  value: r.valueQuantity ? `${r.valueQuantity.value} ${r.valueQuantity.unit || ""}`.trim() : r.valueString || "",
+                  range: r.referenceRange?.[0]?.text || "",
+                })),
+              soap: {
+                subjective: enc.soap_subjective ?? sn.subjective ?? "",
+                objective: enc.soap_objective ?? sn.objective ?? "",
+                assessment: sn.assessment || assess.clinical_impression || assess.summary || "",
+                plan: enc.soap_plan ?? sn.plan ?? "",
+              },
+              status: enc.status,
+              verification_status: enc.verification_status,
+              source_type: enc.source_type,
+              vitals_snapshot: enc.vitals_snapshot,
+            };
+          })
         : getEncountersByPatientId(patientId);
 
       const interactions = getInteractionsByPatientId(patientId);
@@ -84,6 +127,7 @@ export function usePatient(patientId: string, physicianId: string = currentProfi
           ...fallbackPatient,
           name: dossierRes.patient?.name || fallbackPatient.name,
           medicalId: dossierRes.patient?.mrn || fallbackPatient.medicalId,
+          cnicMasked: dossierRes.patient?.cnic_masked || undefined,
           bloodGroup: dossierRes.patient?.blood_group || fallbackPatient.bloodGroup,
           accessStatus: dossierRes.consent?.status === "active" ? "active" : fallbackPatient.accessStatus,
           accessExpiresAt: dossierRes.consent?.expires_at ?? fallbackPatient.accessExpiresAt,

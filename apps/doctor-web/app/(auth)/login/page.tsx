@@ -1,70 +1,35 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import {
-  Stethoscope,
-  UserCheck,
-  Building2,
-  ShieldCheck,
-  FlaskConical,
-  Loader2,
-  ChevronRight,
-  RefreshCw,
-  AlertTriangle,
-} from "lucide-react";
+import { Loader2, RotateCw, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import {
-  API_BASE_URL,
-  errorMessage,
+  apiJson,
   fetchProfileDetail,
   fetchProfiles,
   setSessionProfile,
   type SessionProfile,
 } from "@/lib/session";
+import { friendlyError, initials } from "@/lib/display";
 
 interface RoleMeta {
+  group: string;
   label: string;
-  icon: React.ElementType<{ className?: string }>;
-  color: string;
   homeRoute: string;
 }
 
+// Order here is the order the groups appear on screen.
 const ROLE_META: Record<string, RoleMeta> = {
-  doctor: {
-    label: "Consulting Doctor",
-    icon: Stethoscope,
-    color: "text-blue-600 bg-blue-50 border-blue-200",
-    homeRoute: "/doctor/queue",
-  },
-  registrar: {
-    label: "Help Desk",
-    icon: UserCheck,
-    color: "text-emerald-600 bg-emerald-50 border-emerald-200",
-    homeRoute: "/registrar",
-  },
-  hospital_admin: {
-    label: "Hospital Administrator",
-    icon: Building2,
-    color: "text-violet-600 bg-violet-50 border-violet-200",
-    homeRoute: "/hospital-admin/roster",
-  },
-  super_admin: {
-    label: "Super Admin",
-    icon: ShieldCheck,
-    color: "text-rose-600 bg-rose-50 border-rose-200",
-    homeRoute: "/admin/overview",
-  },
-  researcher: {
-    label: "Researcher",
-    icon: FlaskConical,
-    color: "text-amber-600 bg-amber-50 border-amber-200",
-    homeRoute: "/research",
-  },
+  doctor: { group: "Doctor", label: "Consulting doctor", homeRoute: "/doctor/queue" },
+  registrar: { group: "Registrar", label: "Front desk registrar", homeRoute: "/registrar" },
+  hospital_admin: { group: "Hospital admin", label: "Hospital administrator", homeRoute: "/hospital-admin/roster" },
+  super_admin: { group: "Super admin", label: "Platform administrator", homeRoute: "/admin/overview" },
+  researcher: { group: "Researcher", label: "Researcher", homeRoute: "/research" },
 };
 
 export default function LoginPage() {
   const [profiles, setProfiles] = useState<SessionProfile[] | null>(null);
+  const [facilityOf, setFacilityOf] = useState<Record<string, string>>({});
   const [loadError, setLoadError] = useState("");
   const [pendingId, setPendingId] = useState<string | null>(null);
 
@@ -74,9 +39,23 @@ export default function LoginPage() {
     try {
       const list = await fetchProfiles();
       // Patients use the mobile app; the web portal is staff-only.
-      setProfiles(list.filter((p) => p.role in ROLE_META));
+      const staff = list.filter((p) => p.role in ROLE_META);
+      setProfiles(staff);
+      // Facility names are a nice-to-have; failures leave the line blank.
+      Promise.all([
+        apiJson<{ id: string; name: string }[]>("/api/v1/facilities").catch(() => [] as { id: string; name: string }[]),
+        Promise.all(staff.map((p) => fetchProfileDetail(p.id).catch(() => null))),
+      ]).then(([facilities, details]) => {
+        const names = new Map<string, string>(facilities.map((f) => [String(f.id), f.name] as [string, string]));
+        const out: Record<string, string> = {};
+        details.forEach((d) => {
+          if (!d) return;
+          out[d.id] = d.facility_id ? names.get(String(d.facility_id)) ?? "" : "All facilities";
+        });
+        setFacilityOf(out);
+      });
     } catch (err) {
-      setLoadError(errorMessage(err));
+      setLoadError(friendlyError(err));
     }
   }, []);
 
@@ -97,83 +76,79 @@ export default function LoginPage() {
     window.location.href = from && from.startsWith("/") ? from : ROLE_META[p.role].homeRoute;
   };
 
+  const groups = Object.entries(ROLE_META)
+    .map(([role, meta]) => ({ role, meta, people: (profiles ?? []).filter((p) => p.role === role) }))
+    .filter((g) => g.people.length > 0);
+
   return (
-    <div className="w-full max-w-lg">
-      <div className="mb-8 text-center">
-        <h1 className="text-2xl font-bold text-foreground">Welcome Back</h1>
-        <p className="text-sm text-muted-foreground mt-1">Pick your profile to open your workspace</p>
+    <div className="w-full max-w-5xl space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-4xl font-bold text-slate-900">Choose your profile</h1>
+          <p className="text-lg text-slate-600 mt-2">Each profile opens the screens for that role.</p>
+        </div>
+        <p className="text-base text-slate-600 rounded-md border border-slate-200 bg-white px-4 py-2">
+          Demo build: no password.
+        </p>
       </div>
 
-      <div className="bg-white border border-border rounded-2xl shadow-lg overflow-hidden p-8">
-        {loadError && (
-          <div role="alert" data-testid="backend-unreachable" className="space-y-4">
-            <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-              <AlertTriangle className="h-5 w-5 shrink-0" />
-              <div>
-                <p className="font-semibold">Could not load profiles</p>
-                <p>{loadError}</p>
-                <p className="mt-1 text-xs">API: {API_BASE_URL}</p>
-              </div>
-            </div>
-            <Button variant="outline" onClick={load} className="w-full gap-2">
-              <RefreshCw className="h-4 w-4" /> Retry
-            </Button>
+      {loadError && (
+        <div role="alert" data-testid="backend-unreachable" className="rounded-lg border border-red-200 bg-white p-6 flex flex-wrap items-center gap-4">
+          <AlertCircle className="h-7 w-7 text-red-600 shrink-0" aria-hidden />
+          <p className="flex-1 text-lg text-slate-900">{loadError} The profile list could not be loaded.</p>
+          <Button variant="outline" onClick={load} className="gap-2">
+            <RotateCw className="h-5 w-5" /> Retry
+          </Button>
+        </div>
+      )}
+
+      {!loadError && profiles === null && (
+        <div aria-busy="true" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-[96px] rounded-lg border border-slate-200 bg-white" />
+          ))}
+        </div>
+      )}
+
+      {profiles && profiles.length === 0 && (
+        <p className="text-lg text-slate-600 rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center">
+          No staff profiles yet. Load the demo profiles on the server, then refresh.
+        </p>
+      )}
+
+      {groups.map(({ role, meta, people }) => (
+        <section key={role} aria-labelledby={`group-${role}`} className="space-y-3">
+          <h2 id={`group-${role}`} className="text-xl font-semibold text-slate-700">{meta.group}</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {people.map((p) => (
+              <button
+                key={p.id}
+                id={`profile-${p.id}`}
+                disabled={pendingId !== null}
+                onClick={() => pick(p)}
+                className="w-full min-h-[96px] text-left p-5 rounded-lg border border-slate-200 bg-white hover:border-primary hover:bg-blue-50/40 flex items-center gap-4 disabled:opacity-60"
+              >
+                <span className="h-14 w-14 rounded-full bg-slate-100 text-slate-700 text-lg font-semibold flex items-center justify-center shrink-0" aria-hidden>
+                  {initials(p.display_name)}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xl font-semibold text-slate-900 truncate">{p.display_name}</span>
+                  <span className="block text-base text-slate-600">{meta.label}</span>
+                  <span className="block text-base text-slate-500 truncate min-h-[24px]">{facilityOf[p.id] ?? ""}</span>
+                </span>
+                {pendingId === p.id && <Loader2 className="h-6 w-6 animate-spin text-primary" aria-label="Opening" />}
+              </button>
+            ))}
           </div>
-        )}
+        </section>
+      ))}
 
-        {!loadError && profiles === null && (
-          <div className="flex items-center justify-center py-10 text-muted-foreground gap-2">
-            <Loader2 className="h-5 w-5 animate-spin" /> Loading profiles…
-          </div>
-        )}
-
-        {profiles && profiles.length === 0 && (
-          <p className="text-sm text-muted-foreground text-center py-6">
-            No staff profiles found. Seed the backend demo profiles first.
-          </p>
-        )}
-
-        {profiles && profiles.length > 0 && (
-          <div className="space-y-3">
-            {profiles.map((p) => {
-              const meta = ROLE_META[p.role];
-              const Icon = meta.icon;
-              return (
-                <button
-                  key={p.id}
-                  id={`profile-${p.id}`}
-                  disabled={pendingId !== null}
-                  onClick={() => pick(p)}
-                  className="group w-full text-left p-4 rounded-xl border-2 border-border hover:shadow-md transition-all hover:-translate-y-0.5 flex items-center gap-4 disabled:opacity-60"
-                >
-                  <div className={cn("h-11 w-11 rounded-xl border flex items-center justify-center shrink-0", meta.color)}>
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-base font-bold text-foreground truncate">{p.display_name}</p>
-                    <p className="text-sm text-muted-foreground">{meta.label}</p>
-                  </div>
-                  {pendingId === p.id ? (
-                    <Loader2 className="h-5 w-5 animate-spin ml-auto" />
-                  ) : (
-                    <ChevronRight className="h-5 w-5 text-muted-foreground ml-auto opacity-0 group-hover:opacity-100" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="mt-6 text-center text-sm text-muted-foreground">
-        Are you a patient?{" "}
-        <a
-          href="/api/download/android"
-          className="font-semibold text-blue-600 hover:text-blue-700 underline underline-offset-4"
-        >
-          Download the Android App (APK)
+      <p className="text-base text-slate-600">
+        Patients use the phone app.{" "}
+        <a href="/api/download/android" className="font-semibold text-primary underline underline-offset-4">
+          Download the Android app
         </a>
-      </div>
+      </p>
     </div>
   );
 }

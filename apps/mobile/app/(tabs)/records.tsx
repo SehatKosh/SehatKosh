@@ -9,6 +9,7 @@ import {
 } from "lucide-react-native";
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -18,7 +19,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useTheme } from "../../context/ThemeContext";
 import { usePatient } from "../../context/PatientContext";
 import { groupByMonth } from "../../services/mockRecords";
@@ -26,8 +27,12 @@ import {
   OfflineScanItem,
   getOfflineQueue,
   isOfflineSyncInFlight,
+  MAX_AUTO_ATTEMPTS,
+  removeOfflineItem,
+  requestAutoSync,
   startAutoSyncListener,
   syncAllPendingItems,
+  subscribeSyncProgress,
 } from "../../services/offlineQueue";
 import { SharedBadge, SyncStateBadge } from "../../components/RecordSyncBadges";
 
@@ -96,15 +101,72 @@ export default function RecordsScreen() {
     loadOcrQueue();
   }, [loadOcrQueue]);
 
+  const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+  const [openDetails, setOpenDetails] = useState<Record<string, boolean>>({});
+  const [syncProgress, setSyncProgress] = useState<Record<string, string>>({});
+  useEffect(
+    () =>
+      subscribeSyncProgress((id, text) =>
+        setSyncProgress((p) => {
+          const next = { ...p };
+          if (text) next[id] = text;
+          else delete next[id];
+          return next;
+        })
+      ),
+    []
+  );
+
+  const onAutoSyncDone = useCallback(
+    (synced: number) => {
+      setIsAutoSyncing(false);
+      loadOcrQueue();
+      if (synced > 0) refreshRecords();
+    },
+    [loadOcrQueue, refreshRecords]
+  );
+  const triggerAutoSync = useCallback(() => {
+    requestAutoSync(onAutoSyncDone, () => setIsAutoSyncing(true));
+  }, [onAutoSyncDone]);
+
+  // Auto-retry: network online + app foreground (listener), screen focus, server reconnect.
   useEffect(() => {
-    const unsubscribe = startAutoSyncListener(() => {
-      getOfflineQueue().then((q) =>
-        setOfflineQueue(q.filter((item) => item.status !== "SYNCED"))
-      );
-      refreshRecords();
-    });
+    const unsubscribe = startAutoSyncListener(onAutoSyncDone);
     return () => unsubscribe();
-  }, [refreshRecords]);
+  }, [onAutoSyncDone]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadOcrQueue();
+      triggerAutoSync();
+    }, [loadOcrQueue, triggerAutoSync])
+  );
+
+  const prevBackendStatusRef = useRef(backendStatus);
+  useEffect(() => {
+    if (backendStatus === "online" && prevBackendStatusRef.current !== "online") {
+      triggerAutoSync();
+    }
+    prevBackendStatusRef.current = backendStatus;
+  }, [backendStatus, triggerAutoSync]);
+
+  const handleDiscardQueued = (item: OfflineScanItem) => {
+    Alert.alert(
+      "Discard this scan?",
+      "It will be removed from this phone and will not be uploaded.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: async () => {
+            await removeOfflineItem(item.id);
+            await loadOcrQueue();
+          },
+        },
+      ]
+    );
+  };
 
   // In-flight guard: never start a second sync while one is running (here or in auto-sync).
   const syncingRef = useRef(false);
@@ -113,7 +175,7 @@ export default function RecordsScreen() {
     syncingRef.current = true;
     setIsSyncingQueue(true);
     try {
-      await syncAllPendingItems();
+      await syncAllPendingItems(); // manual: ignores the automatic attempt cap
       const q = await getOfflineQueue();
       setOfflineQueue(q.filter((item) => item.status !== "SYNCED"));
       await refreshRecords();
@@ -161,6 +223,7 @@ export default function RecordsScreen() {
       : backendStatus === "error"
       ? "Server error"
       : "Local only";
+  const serverUnreachable = backendStatus === "offline" || backendStatus === "error";
   const pendingUploads = encounters.filter(
     (e) => e.shared && (e.syncState === "queued" || e.syncState === "failed")
   ).length;
@@ -282,22 +345,30 @@ export default function RecordsScreen() {
               <View
                 style={[
                   styles.offlineBanner,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(245, 158, 11, 0.15)"
-                      : "#FFFBEB",
-                    borderColor: isDark ? "#D97706" : "#FDE68A",
-                  },
+                  serverUnreachable
+                    ? {
+                        backgroundColor: isDark ? "rgba(245, 158, 11, 0.15)" : "#FFFBEB",
+                        borderColor: isDark ? "#D97706" : "#FDE68A",
+                      }
+                    : { backgroundColor: colors.surface, borderColor: colors.border },
                 ]}
               >
-                <CloudOff size={16} color="#F59E0B" />
+                {serverUnreachable ? <CloudOff size={16} color="#F59E0B" /> : null}
                 <Text
                   style={[
                     styles.offlineText,
-                    { color: isDark ? "#FCD34D" : "#B45309", flex: 1 },
+                    {
+                      color: serverUnreachable
+                        ? isDark ? "#FCD34D" : "#B45309"
+                        : colors.textSecondary,
+                      flex: 1,
+                    },
                   ]}
                 >
-                  Saved offline · {offlineQueue.length} waiting to upload
+                  {serverUnreachable ? "Saved offline · " : ""}
+                  {isSyncingQueue || isAutoSyncing
+                    ? "Syncing..."
+                    : `${offlineQueue.length} waiting to upload`}
                 </Text>
                 <TouchableOpacity
                   onPress={handleManualSyncQueue}
@@ -446,13 +517,43 @@ export default function RecordsScreen() {
                     <Text style={[styles.queueSub, { color: colors.textSecondary }]} numberOfLines={1}>
                       {item.fileName || "Document"} · {new Date(item.capturedAt).toLocaleDateString()}
                     </Text>
-                    {item.status === "FAILED" && item.error ? (
-                      <Text style={[styles.queueSub, { color: "#B91C1C" }]} numberOfLines={2}>
-                        Last attempt failed: {item.error}
+                    {item.status === "SYNCING" || isSyncingQueue || isAutoSyncing ? (
+                      <Text style={[styles.queueSub, { color: colors.textSecondary }]}>
+                        {syncProgress[item.id] || "Syncing..."}
                       </Text>
+                    ) : item.status === "FAILED" ? (
+                      <>
+                        <Text style={[styles.queueSub, { color: colors.textSecondary }]} numberOfLines={2}>
+                          {(item.attempts || 0) >= MAX_AUTO_ATTEMPTS
+                            ? "Waiting to upload. Tap Sync to try again."
+                            : "Waiting to upload. We'll retry automatically."}
+                          {item.error ? (
+                            <Text
+                              onPress={() =>
+                                setOpenDetails((d) => ({ ...d, [item.id]: !d[item.id] }))
+                              }
+                              style={{ textDecorationLine: "underline" }}
+                            >
+                              {"  "}Details
+                            </Text>
+                          ) : null}
+                        </Text>
+                        {openDetails[item.id] && item.error ? (
+                          <Text style={[styles.queueSub, { color: colors.textSecondary, fontSize: 11 }]}>
+                            {item.error}
+                          </Text>
+                        ) : null}
+                      </>
                     ) : null}
-                    <View style={styles.queueBadgeRow}>
+                    <View style={[styles.queueBadgeRow, { justifyContent: "space-between", alignItems: "center" }]}>
                       <SyncStateBadge state="queued" />
+                      <TouchableOpacity
+                        onPress={() => handleDiscardQueued(item)}
+                        disabled={item.status === "SYNCING" || isSyncingQueue || isAutoSyncing}
+                        hitSlop={8}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: "600", color: "#B91C1C" }}>Discard</Text>
+                      </TouchableOpacity>
                     </View>
                   </View>
                 ))}

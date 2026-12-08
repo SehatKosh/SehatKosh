@@ -1,314 +1,134 @@
 "use client";
 
-import { DemoDataBadge } from "@/components/BackendStatus";
-import React, { useState, useEffect, useMemo } from "react";
-import { Loader2, SendHorizonal, CheckCircle2, Smartphone, Search, User, ShieldCheck } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Loader2, CheckCircle2, XCircle, Clock } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { Patient } from "@/lib/mockData";
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "./ui/dialog";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { MOCK_PATIENTS, type Patient } from "@/lib/mockData";
-import { useToast } from "./ToastProvider";
+  createConsentRequest,
+  listConsentRequests,
+  requestConsentExtension,
+  type ConsentRequestRecord,
+} from "@/lib/api-client";
+import { currentProfileId } from "@/lib/session";
+import { friendlyError, formatTime } from "@/lib/display";
 
 interface RequestAccessModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   preselectedPatient?: Patient;
+  /** Existing grant id: sends an extension request instead of a new one. */
+  grantId?: string;
 }
 
-type Scope = "full_history" | "rx_allergies" | "emergency_vitals";
-type Duration = "4h" | "24h" | "7d";
+type State = "ready" | "sending" | "waiting" | "approved" | "declined" | "error";
 
-const SCOPE_OPTIONS: { value: Scope; label: string; desc: string }[] = [
-  { value: "full_history", label: "Full History", desc: "Complete records, prescriptions, and vitals" },
-  { value: "rx_allergies", label: "Rx & Allergies", desc: "Active medications and safety flags" },
-  { value: "emergency_vitals", label: "Emergency Vitals", desc: "Live vitals and critical allergies" },
-];
+/**
+ * Doctor asks the patient (on their phone) for access again. Uses the real
+ * consent request endpoints and polls the request status every 3 seconds.
+ */
+export function RequestAccessModal({ open, onOpenChange, preselectedPatient, grantId }: RequestAccessModalProps) {
+  const [state, setState] = useState<State>("ready");
+  const [error, setError] = useState("");
+  const [request, setRequest] = useState<ConsentRequestRecord | null>(null);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
-const DURATION_OPTIONS: { value: Duration; label: string }[] = [
-  { value: "4h", label: "4 Hours" },
-  { value: "24h", label: "24 Hours" },
-  { value: "7d", label: "7 Days" },
-];
-
-const QUICK_PURPOSES = [
-  "Routine Consultation",
-  "Follow-up Review",
-  "Second Opinion",
-  "Emergency Evaluation",
-];
-
-export function RequestAccessModal({
-  open,
-  onOpenChange,
-  preselectedPatient,
-}: RequestAccessModalProps) {
-  const { showToast } = useToast();
-  const [step, setStep] = useState<"form" | "awaiting" | "approved">("form");
-  const [patientQuery, setPatientQuery] = useState("");
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
-  const [scope, setScope] = useState<Scope>("full_history");
-  const [duration, setDuration] = useState<Duration>("24h");
-  const [purpose, setPurpose] = useState("Routine Consultation");
-  const [showDropdown, setShowDropdown] = useState(false);
+  const stop = () => { if (timer.current) clearInterval(timer.current); timer.current = null; };
 
   useEffect(() => {
-    if (preselectedPatient) {
-      setSelectedPatient(preselectedPatient);
-      setPatientQuery(`${preselectedPatient.name} (${preselectedPatient.medicalId})`);
-    } else {
-      setSelectedPatient(null);
-      setPatientQuery("");
-    }
-  }, [preselectedPatient, open]);
+    if (!open) { stop(); setState("ready"); setError(""); setRequest(null); }
+    return stop;
+  }, [open]);
 
-  const filteredPatients = useMemo(() => {
-    if (!patientQuery.trim() || selectedPatient) return [];
-    const q = patientQuery.toLowerCase();
-    return MOCK_PATIENTS.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.medicalId.toLowerCase().includes(q) ||
-        p.phone?.toLowerCase().includes(q)
-    ).slice(0, 5);
-  }, [patientQuery, selectedPatient]);
-
-  const handleSubmit = () => {
+  const send = async () => {
+    if (!preselectedPatient) return;
+    setState("sending");
+    setError("");
     try {
-      setStep("awaiting");
-      showToast("Access dispatch sent to patient device", "info");
-      setTimeout(() => {
-        setStep("approved");
-        showToast("Access Granted by Patient!", "success");
-      }, 2200);
-    } catch (e) {
-      console.warn("RequestAccessModal submit error:", e);
-      setStep("form");
+      const doctorId = currentProfileId();
+      const req = grantId
+        ? await requestConsentExtension(grantId, "Doctor needs more time")
+        : await createConsentRequest({ patient_id: preselectedPatient.id, doctor_id: doctorId });
+      setRequest(req);
+      setState("waiting");
+      stop();
+      timer.current = setInterval(async () => {
+        try {
+          const rows = await listConsentRequests({ patient_id: preselectedPatient.id, doctor_id: doctorId });
+          const mine = rows.find((r) => r.id === req.id);
+          if (!mine || mine.status === "pending") return;
+          stop();
+          setState(mine.status === "approved" ? "approved" : "declined");
+        } catch {
+          // keep polling; a transient failure is not a decision
+        }
+      }, 3000);
+    } catch (err) {
+      setError(friendlyError(err));
+      setState("error");
     }
   };
 
-  const handleClose = () => {
-    onOpenChange(false);
-    setTimeout(() => {
-      setStep("form");
-      setSelectedPatient(preselectedPatient ?? null);
-      setPatientQuery(preselectedPatient ? `${preselectedPatient.name} (${preselectedPatient.medicalId})` : "");
-      setPurpose("Routine Consultation");
-      setShowDropdown(false);
-    }, 300);
-  };
-
-  const targetId = selectedPatient?.medicalId || patientQuery.trim();
+  const name = preselectedPatient?.name ?? "this patient";
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-md p-6">
-        <DialogHeader className="space-y-1">
-          <div className="flex items-center gap-2">
-            <div className="h-8 w-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <DialogTitle className="text-base font-bold">Request Patient Access <DemoDataBadge className="ml-2 align-middle" /></DialogTitle>
-          </div>
-          <DialogDescription className="text-xs text-muted-foreground">
-            Sends an instant consent authorization prompt to the patient&apos;s mobile app.
-          </DialogDescription>
-        </DialogHeader>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/50" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[min(92vw,560px)] rounded-xl bg-white p-8 space-y-5 border border-slate-200">
+          <Dialog.Title className="text-2xl font-bold text-slate-900">
+            {grantId ? "Request more time" : "Request access"} for {name}
+          </Dialog.Title>
 
-        {step === "form" && (
-          <div className="space-y-4 pt-2">
-            {/* Patient Search / Selector */}
-            <div className="relative">
-              <label className="text-xs font-semibold text-foreground block mb-1">
-                Patient (Name or Medical ID)
-              </label>
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  placeholder="Type to search patients..."
-                  value={patientQuery}
-                  onChange={(e) => {
-                    setPatientQuery(e.target.value);
-                    setSelectedPatient(null);
-                    setShowDropdown(true);
-                  }}
-                  onFocus={() => setShowDropdown(true)}
-                  className="pl-8 text-xs h-9"
-                />
+          {(state === "ready" || state === "sending" || state === "error") && (
+            <>
+              <Dialog.Description className="text-lg text-slate-700">
+                The patient gets a notification on their phone. If they approve, you can open the record for another 24 hours.
+              </Dialog.Description>
+              {error && <p role="alert" className="text-lg text-red-700">{error} The request was not sent.</p>}
+              <div className="flex justify-end gap-3">
+                <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+                <Button onClick={send} disabled={state === "sending" || !preselectedPatient} className="gap-2" id="request-access-send">
+                  {state === "sending" && <Loader2 className="h-5 w-5 animate-spin" />}
+                  Send request to patient
+                </Button>
               </div>
+            </>
+          )}
 
-              {/* Autocomplete Dropdown */}
-              {showDropdown && filteredPatients.length > 0 && (
-                <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-border rounded-lg shadow-lg overflow-hidden py-1">
-                  {filteredPatients.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPatient(p);
-                        setPatientQuery(`${p.name} (${p.medicalId})`);
-                        setShowDropdown(false);
-                      }}
-                      className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 flex items-center justify-between border-b last:border-b-0 border-slate-100"
-                    >
-                      <div className="flex items-center gap-2">
-                        <User className="h-3.5 w-3.5 text-slate-400" />
-                        <div>
-                          <span className="font-semibold text-foreground">{p.name}</span>
-                          <span className="text-muted-foreground ml-1.5 font-clinical">{p.medicalId}</span>
-                        </div>
-                      </div>
-                      <span className="text-[10px] text-muted-foreground bg-slate-100 px-1.5 py-0.5 rounded">
-                        {p.gender}, {p.age}y
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Scope Selection */}
-            <div>
-              <label className="text-xs font-semibold text-foreground block mb-1.5">
-                Access Scope
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {SCOPE_OPTIONS.map((opt) => {
-                  const isSelected = scope === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setScope(opt.value)}
-                      className={`p-2.5 rounded-lg border text-left transition-all ${
-                        isSelected
-                          ? "border-primary bg-primary/5 ring-1 ring-primary/40 shadow-sm"
-                          : "border-border hover:bg-slate-50"
-                      }`}
-                    >
-                      <p className={`text-xs font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>
-                        {opt.label}
-                      </p>
-                      <p className="text-[10px] text-muted-foreground mt-0.5 line-clamp-1">{opt.desc}</p>
-                    </button>
-                  );
-                })}
+          {state === "waiting" && (
+            <div aria-live="polite" className="rounded-lg border-2 border-amber-400 bg-amber-50 p-5 flex gap-3">
+              <Clock className="h-7 w-7 text-amber-700 shrink-0" aria-hidden />
+              <div>
+                <p className="text-xl font-semibold text-amber-950">Waiting for patient approval</p>
+                <p className="text-base text-amber-900">Sent at {formatTime(request?.created_at)}. Status checks every 3 seconds.</p>
               </div>
             </div>
+          )}
 
-            {/* Duration */}
-            <div>
-              <label className="text-xs font-semibold text-foreground block mb-1.5">
-                Duration
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {DURATION_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setDuration(opt.value)}
-                    className={`py-2 rounded-lg border text-xs font-semibold transition-colors ${
-                      duration === opt.value
-                        ? "border-primary bg-primary text-white shadow-sm"
-                        : "border-border bg-white text-muted-foreground hover:bg-slate-50"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+          {state === "approved" && (
+            <div aria-live="polite" className="rounded-lg border-2 border-green-600 bg-green-50 p-5 flex gap-3">
+              <CheckCircle2 className="h-7 w-7 text-green-700 shrink-0" aria-hidden />
+              <p className="text-xl font-semibold text-green-900">{name} approved. Reload the page to open the record.</p>
             </div>
+          )}
 
-            {/* Clinical Purpose & Quick Chips */}
-            <div>
-              <label className="text-xs font-semibold text-foreground block mb-1.5">
-                Clinical Purpose
-              </label>
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {QUICK_PURPOSES.map((qp) => (
-                  <button
-                    key={qp}
-                    type="button"
-                    onClick={() => setPurpose(qp)}
-                    className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors ${
-                      purpose === qp
-                        ? "bg-slate-900 text-white border-slate-900"
-                        : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
-                    }`}
-                  >
-                    {qp}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                value={purpose}
-                onChange={(e) => setPurpose(e.target.value)}
-                placeholder="Specify clinical rationale..."
-                rows={2}
-                className="w-full border border-border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
-              />
+          {state === "declined" && (
+            <div aria-live="polite" className="rounded-lg border-2 border-slate-400 bg-white p-5 flex gap-3">
+              <XCircle className="h-7 w-7 text-slate-600 shrink-0" aria-hidden />
+              <p className="text-xl font-semibold text-slate-900">The patient declined or the request expired.</p>
             </div>
+          )}
 
-            {/* Action Buttons */}
-            <div className="flex gap-2.5 pt-2">
-              <Button variant="outline" onClick={handleClose} className="flex-1 text-xs">
-                Cancel
-              </Button>
-              <Button
-                onClick={handleSubmit}
-                disabled={!targetId || !purpose.trim()}
-                className="flex-1 gap-2 text-xs"
-              >
-                <SendHorizonal className="h-3.5 w-3.5" />
-                Send Request
-              </Button>
+          {(state === "waiting" || state === "approved" || state === "declined") && (
+            <div className="flex justify-end gap-3">
+              {state === "approved" && <Button onClick={() => window.location.reload()}>Reload</Button>}
+              <Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
             </div>
-          </div>
-        )}
-
-        {step === "awaiting" && (
-          <div className="py-8 flex flex-col items-center gap-4 text-center">
-            <div className="relative">
-              <div className="h-14 w-14 rounded-full bg-primary/10 flex items-center justify-center">
-                <Smartphone className="h-7 w-7 text-primary" />
-              </div>
-              <Loader2 className="h-5 w-5 text-primary animate-spin absolute -top-1 -right-1" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-foreground">Waiting for Patient Authorization</p>
-              <p className="text-xs text-muted-foreground mt-1 max-w-xs mx-auto">
-                A consent request has been pushed to the patient&apos;s mobile device.
-              </p>
-            </div>
-            <Button variant="outline" size="sm" onClick={handleClose} className="text-xs">
-              Cancel Request
-            </Button>
-          </div>
-        )}
-
-        {step === "approved" && (
-          <div className="py-8 flex flex-col items-center gap-4 text-center">
-            <div className="h-14 w-14 rounded-full bg-emerald-100 flex items-center justify-center">
-              <CheckCircle2 className="h-8 w-8 text-emerald-600" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-emerald-700">Access Granted!</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                The patient approved access. Record unlocked for consultation.
-              </p>
-            </div>
-            <Button onClick={handleClose} className="gap-2 text-xs">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Proceed to Record
-            </Button>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

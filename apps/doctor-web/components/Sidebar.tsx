@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { clearSessionProfile } from "@/lib/session";
+import { clearSessionProfile, getSessionProfile, type SessionProfile } from "@/lib/session";
+import { initials } from "@/lib/display";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -31,7 +32,7 @@ import {
   Activity,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface NavItem {
   href: string;
@@ -55,7 +56,7 @@ const PORTALS: PortalConfig[] = [
     key: "doctor",
     prefix: "/doctor",
     label: "SehatKosh MD",
-    roleLabel: "Consulting Doctor",
+    roleLabel: "Doctor",
     icon: Stethoscope,
     accentClass: "bg-blue-600",
     staffName: "Dr. Tariq Khan",
@@ -67,7 +68,7 @@ const PORTALS: PortalConfig[] = [
     key: "registrar",
     prefix: "/registrar",
     label: "SehatKosh Desk",
-    roleLabel: "Help Desk",
+    roleLabel: "Registrar",
     icon: UserCheck,
     accentClass: "bg-emerald-600",
     staffName: "Sana Perveen",
@@ -79,7 +80,7 @@ const PORTALS: PortalConfig[] = [
     key: "admin",
     prefix: "/admin",
     label: "Super Admin",
-    roleLabel: "Platform Super Admin",
+    roleLabel: "Super admin",
     icon: ShieldAlert,
     accentClass: "bg-violet-600",
     staffName: "Platform Administrator",
@@ -95,7 +96,7 @@ const PORTALS: PortalConfig[] = [
     key: "hospital-admin",
     prefix: "/hospital-admin",
     label: "Hospital Admin",
-    roleLabel: "Hospital Administrator",
+    roleLabel: "Hospital admin",
     icon: Hospital,
     accentClass: "bg-indigo-600",
     staffName: "Hospital Administrator",
@@ -109,7 +110,7 @@ const PORTALS: PortalConfig[] = [
     key: "researcher",
     prefix: "/research",
     label: "SehatKosh Research",
-    roleLabel: "Medical Researcher",
+    roleLabel: "Researcher",
     icon: FlaskConical,
     accentClass: "bg-amber-600",
     staffName: "Research Officer",
@@ -134,6 +135,9 @@ export function Sidebar({ onCommandK }: SidebarProps) {
 
   const PortalIcon = activePortal.icon;
 
+  const [me, setMe] = useState<SessionProfile | null>(null);
+  useEffect(() => setMe(getSessionProfile()), []);
+
   const handleSignOut = () => {
     clearSessionProfile();
     window.location.href = "/login";
@@ -143,7 +147,7 @@ export function Sidebar({ onCommandK }: SidebarProps) {
     <aside
       className={cn(
         "relative flex flex-col h-full bg-white border-r border-border transition-all duration-300 shrink-0",
-        collapsed ? "w-16" : "w-64"
+        collapsed ? "w-20" : "w-72"
       )}
     >
       {/* Toggle */}
@@ -195,8 +199,8 @@ export function Sidebar({ onCommandK }: SidebarProps) {
                 key={item.href}
                 href={item.href}
                 className={cn(
-                  "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
-                  isActive ? "bg-primary/10 text-primary font-semibold" : "text-muted-foreground hover:bg-slate-50 hover:text-foreground",
+                  "flex items-center gap-3 px-4 min-h-[52px] rounded-lg text-base font-medium transition-colors",
+                  isActive ? "bg-blue-50 text-primary font-semibold" : "text-slate-700 hover:bg-slate-50 hover:text-slate-900",
                   collapsed && "justify-center px-2"
                 )}
                 title={collapsed ? item.label : undefined}
@@ -208,106 +212,31 @@ export function Sidebar({ onCommandK }: SidebarProps) {
           })}
         </div>
 
-        {/* Meaningful Contextual Widgets to fill empty space for single-page and multi-page portals */}
-        {!collapsed && (
-          <div className="pt-2 px-1">
-            {activePortal.key === "doctor" && (
-              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-100 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-blue-900 uppercase tracking-wider">Queue Glance</span>
-                  <span className="flex h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-blue-700">Waiting Patients</span>
-                  <span className="font-bold font-clinical text-blue-900">2</span>
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-blue-700">Avg Consult Time</span>
-                  <span className="font-bold font-clinical text-blue-900">14m</span>
-                </div>
-              </div>
-            )}
-
-            {activePortal.key === "registrar" && (
-              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-100 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-emerald-900 uppercase tracking-wider">Intake Overview</span>
-                  <span className="flex h-2 w-2 rounded-full bg-emerald-500" />
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-emerald-700">Intakes Today</span>
-                  <span className="font-bold font-clinical text-emerald-900">14</span>
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-emerald-700">Consent Dispatch</span>
-                  <span className="font-semibold text-emerald-800">Operational</span>
-                </div>
-              </div>
-            )}
-
-            {activePortal.key === "hospital-admin" && (
-              <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-indigo-900 uppercase tracking-wider">Operations</span>
-                  <span className="flex h-2 w-2 rounded-full bg-indigo-500" />
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-indigo-700">Staff on Duty</span>
-                  <span className="font-bold font-clinical text-indigo-900">4 / 7</span>
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-indigo-700">OCR Ingest Pipeline</span>
-                  <span className="font-semibold text-indigo-800">Ready</span>
-                </div>
-              </div>
-            )}
-
-            {activePortal.key === "admin" && (
-              <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-100 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-violet-900 uppercase tracking-wider">Security State</span>
-                  <span className="flex h-2 w-2 rounded-full bg-violet-500" />
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-violet-700">Quorum Nodes</span>
-                  <span className="font-bold font-clinical text-violet-900">2 / 3 Active</span>
-                </div>
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-violet-700">Ledger Integrity</span>
-                  <span className="font-semibold text-violet-800">Verified</span>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
       </nav>
 
-      {/* Session info */}
-      {!collapsed && (
-        <div className="px-3 py-3 border-t border-border">
-          <div className="px-3 py-3 rounded-xl bg-slate-50 border border-border">
-            <div className="flex items-center gap-2 mb-2">
-              <Building2 className="h-4 w-4 text-slate-500 shrink-0" />
-              <p className="text-sm font-medium text-foreground truncate">Healthcare Network</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="h-2 w-2 rounded-full bg-green-500 shrink-0" />
-              <p className="text-xs text-muted-foreground">{activePortal.staffName}</p>
-            </div>
+      {/* Signed-in user */}
+      <div className={cn("px-3 py-4 border-t border-border flex items-center gap-3", collapsed && "justify-center px-2")}>
+        <span className="h-11 w-11 rounded-full bg-slate-100 text-slate-700 text-base font-semibold flex items-center justify-center shrink-0" title={collapsed ? me?.display_name : undefined}>
+          {initials(me?.display_name)}
+        </span>
+        {!collapsed && (
+          <div className="min-w-0">
+            <p className="text-base font-semibold text-slate-900 truncate">{me?.display_name ?? "Not signed in"}</p>
+            <p className="text-sm text-slate-600 truncate">{activePortal.roleLabel}</p>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Sign out */}
       <div className={cn("px-2 py-3 border-t border-border", collapsed && "px-2")}>
         <button
           onClick={handleSignOut}
-          className={cn("w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors", collapsed && "justify-center px-2")}
-          title={collapsed ? "Sign Out" : undefined}
+          className={cn("w-full flex items-center gap-3 px-4 min-h-[52px] rounded-lg text-base font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 transition-colors", collapsed && "justify-center px-2")}
+          title={collapsed ? "Sign out" : undefined}
           id="sidebar-signout-btn"
         >
           <LogOut className="h-5 w-5 shrink-0" />
-          {!collapsed && <span>Sign Out</span>}
+          {!collapsed && <span>Sign out</span>}
         </button>
       </div>
     </aside>

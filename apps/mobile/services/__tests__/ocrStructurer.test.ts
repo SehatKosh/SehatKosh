@@ -3,9 +3,30 @@
 // Runner: Node's built-in `node:test` (no extra dependency). The file is
 // transpiled with the repo's `typescript` and `./aviClient` is stubbed because
 // it imports Expo native modules.
-import { test } from "node:test";
+import { before, test } from "node:test";
 import assert from "node:assert/strict";
-import { deterministicParseScribeText } from "../ocrStructurer";
+import Module from "node:module";
+
+// `../ocrStructurer` -> `./aviClient` pulls in Expo/React Native native modules
+// (Flow source, `__DEV__` globals) that cannot load under Node. Stub them before
+// importing lazily; static imports are hoisted above any setup code.
+const STUBBED = new Set([
+  "@react-native-async-storage/async-storage",
+  "expo-image-manipulator",
+  "expo-file-system/legacy",
+]);
+const mod = Module as unknown as { _load: (req: string, ...rest: unknown[]) => unknown };
+const origLoad = mod._load;
+mod._load = function (req: string, ...rest: unknown[]) {
+  if (STUBBED.has(req)) return { __esModule: true, default: {} };
+  return origLoad.call(this, req, ...rest);
+};
+
+let deterministicParseScribeText: typeof import("../ocrStructurer").deterministicParseScribeText;
+
+before(async () => {
+  ({ deterministicParseScribeText } = await import("../ocrStructurer"));
+});
 
 function onlyMed(text: string) {
   const r = deterministicParseScribeText(text);

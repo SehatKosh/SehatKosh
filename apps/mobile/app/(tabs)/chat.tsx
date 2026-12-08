@@ -26,7 +26,9 @@ import {
   streamAviChat,
 } from "../../services/aviClient";
 import {
-  buildGroundedPrompt,
+  buildConversationHistory,
+  buildAviRequest,
+  sanitizeAviOutput,
   validatePrompt,
 } from "../../services/promptGuard";
 import { useTheme } from "../../context/ThemeContext";
@@ -54,7 +56,7 @@ const AnimatedView = Animated.View as any;
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { patient, telemetry, sevenDayBaseline, encounters, telemetryShareSummary } = usePatient();
+  const { patient } = usePatient();
   const { initialQuery } = useLocalSearchParams<{ initialQuery?: string }>();
 
   const listRef = useRef<FlatList>(null);
@@ -71,6 +73,9 @@ export default function ChatScreen() {
   const [input, setInput] = useState(initialQuery || "");
   const inputRef = useRef(initialQuery || "");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Latest messages for handleSend (newest first, as rendered); used for follow-up history.
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = messages;
   const [selectedImage, setSelectedImage] = useState<PreparedImage | null>(null);
 
   // ── Local Multi-Conversation Sessions (AsyncStorage) ──────────────────────
@@ -337,45 +342,28 @@ export default function ChatScreen() {
       setSelectedImage(null);
       Keyboard.dismiss();
 
-      setMessages((prev) => [userMessage, ...prev]);
-
-      // Ground prompt in synchronized patient profile, real OCR encounters, and live telemetry
-      const recentEncountersSummary = encounters.slice(0, 5).map(
-        (enc) =>
-          `${enc.date} (${enc.doctor}, ${enc.facility}): ${enc.summary}${
-            enc.medications.length > 0
-              ? ` | Meds: ${enc.medications
-                  .map((m) => `${m.name} ${m.strength} (${m.frequency})`)
-                  .join(", ")}`
-              : ""
-          }`
+      // Text-only history of the CURRENT conversation (oldest first), captured before
+      // the new message is added. New chat => messages are [] => no history.
+      const conversationHistory = buildConversationHistory(
+        [...messagesRef.current].reverse(),
+        userText
       );
 
-      const fullPrompt = buildGroundedPrompt(userText, true, {
-        name: patient.fullName,
-        age: patient.age,
-        gender: patient.gender,
-        bloodGroup: patient.bloodGroup,
-        allergies: patient.allergies,
-        chronicConditions: patient.chronicConditions,
-        activeMedications: patient.activeMedications.map(
-          (m) => `${m.name} ${m.dosage} (${m.frequency})`
-        ),
-        recentEncountersSummary,
-        telemetrySummaryText: telemetryShareSummary,
-        telemetry: {
-          steps: telemetry.steps,
-          restingHr: telemetry.restingHr,
-          spo2: telemetry.spo2,
-          bloodPressure: telemetry.bloodPressure,
-          sleepDuration: telemetry.sleepDuration,
-          glucoseMgDl: telemetry.glucoseMgDl,
-          sevenDayBaseline: {
-            avgSteps: sevenDayBaseline.avgSteps,
-            avgRestingHr: sevenDayBaseline.avgRestingHr,
-            avgSpo2: sevenDayBaseline.avgSpo2,
-            avgSleepHours: sevenDayBaseline.avgSleepHours,
-          },
+      setMessages((prev) => [userMessage, ...prev]);
+
+      // Patient object from held profile data (server owns the safety prompt).
+      const aviRequest = buildAviRequest({
+        userText,
+        includeHealthProfile: true,
+        history: conversationHistory,
+        hasImage: !!currentImage,
+        profile: {
+          name: patient.fullName,
+          age: patient.age,
+          gender: patient.gender,
+          allergies: patient.allergies,
+          chronicConditions: patient.chronicConditions,
+          activeMedications: patient.activeMedications.map((m) => m.name),
         },
       });
 
@@ -392,7 +380,10 @@ export default function ChatScreen() {
 
       try {
         await streamAviChat({
-          prompt: fullPrompt,
+          ...(aviRequest.kind === "messages"
+            ? { messages: aviRequest.messages }
+            : { prompt: aviRequest.prompt }),
+          patient: { ...aviRequest.patient },
           image: currentImage,
           signal: controller.signal,
           onStageChange: (stage) => setStreamingStage(stage),
@@ -441,6 +432,7 @@ export default function ChatScreen() {
             msg.id === assistantMsgId
               ? {
                   ...msg,
+                  content: sanitizeAviOutput(msg.content, { streaming: false }),
                   isStreaming: false,
                   latencyMs: Date.now() - startTime,
                 }
@@ -473,7 +465,7 @@ export default function ChatScreen() {
         abortControllerRef.current = null;
       }
     },
-    [input, selectedImage, health.status, patient, encounters, telemetry, sevenDayBaseline, refreshHealth]
+    [input, selectedImage, health.status, patient, refreshHealth]
   );
 
   const handleRetry = useCallback(

@@ -92,11 +92,20 @@ export function unlistedAllergyNotes(message: string, savedAllergies: string[]):
  * Formats System Prompt B and grounds the query in the patient's verified
  * health record, real OCR encounters, and live wearable telemetry.
  */
-export function buildGroundedPrompt(
+interface GroundedParts {
+  /** Context block (may be ""). */
+  context: string;
+  /** Deterministic R-9 allergy notes for the NEW user message. */
+  allergyNotes: string[];
+  /** The question text to send (raw question, or a fallback when empty). */
+  query: string;
+}
+
+function buildGroundedParts(
   userPrompt: string,
   includeHealthProfile: boolean,
   profileOverride?: Partial<PatientHealthProfile>
-): string {
+): GroundedParts {
   // No mock fallback: fields the caller does not provide are omitted from the context.
   const profile: Partial<PatientHealthProfile> = { ...profileOverride };
 
@@ -106,7 +115,7 @@ export function buildGroundedPrompt(
     const fallbackQuery =
       cleanPrompt ||
       "Please inspect the attached prescription, diagnostic report, or lab test and explain medications, dosages, and precautionary notes.";
-    return `${AVI_SYSTEM_PROMPT}\n\nPatient Question:\n${fallbackQuery}`;
+    return { context: "", allergyNotes: [], query: fallbackQuery };
   }
 
   const profileSummaryLines: string[] = [];
@@ -167,16 +176,117 @@ export function buildGroundedPrompt(
     ? cleanPrompt
     : "Please review and explain the attached prescription or clinical report in light of my verified health record.";
 
+  return {
+    context: `[CONTEXT — DO NOT ECHO]\n${profileSummaryLines.join("\n")}\n[/CONTEXT]`,
+    allergyNotes,
+    query: querySection,
+  };
+}
+
+function allergyNoteLine(notes: string[]): string {
+  return notes.length
+    ? `[Note: ${notes.join(" ")} Say so, and answer about the allergy the user named, not a saved one.]`
+    : "";
+}
+
+/**
+ * Single-string prompt (system + context + current question only, never history).
+ * Used for image turns, which the Avi server accepts only as multipart `prompt` + `file`.
+ */
+export function buildGroundedPrompt(
+  userPrompt: string,
+  includeHealthProfile: boolean,
+  profileOverride?: Partial<PatientHealthProfile>
+): string {
+  const { context, allergyNotes, query } = buildGroundedParts(userPrompt, includeHealthProfile, profileOverride);
+  if (!context) return `${AVI_SYSTEM_PROMPT}\n\nPatient Question:\n${query}`;
+  const note = allergyNoteLine(allergyNotes);
   return (
-    `${AVI_SYSTEM_PROMPT}\n\n` +
-    `[CONTEXT — DO NOT ECHO]\n${profileSummaryLines.join("\n")}\n[/CONTEXT]\n\n` +
-    `User: ${querySection}\n` +
+    `${AVI_SYSTEM_PROMPT}\n\n${context}\n\n` +
+    `User: ${query}\n` +
     // Repeated next to the question: small models follow it there, not only in the context block.
-    (allergyNotes.length
-      ? `[Note: ${allergyNotes.join(" ")} Say so, and answer about the allergy the user named, not a saved one.]\n`
-      : "") +
+    (note ? `${note}\n` : "") +
     `Assistant:`
   );
+}
+
+/** System message for role-based requests: base prompt, profile context, follow-up rule, R-9 note. */
+export function buildGroundedSystemPrompt(
+  userPrompt: string,
+  includeHealthProfile: boolean,
+  profileOverride?: Partial<PatientHealthProfile>
+): string {
+  const { context, allergyNotes } = buildGroundedParts(userPrompt, includeHealthProfile, profileOverride);
+  return [AVI_SYSTEM_PROMPT, context, HISTORY_INSTRUCTION, allergyNoteLine(allergyNotes)]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** Patient object sent with every Avi request. The server owns the safety prompt. */
+export interface AviPatient {
+  name?: string;
+  age?: number;
+  gender?: string;
+  allergies: string[];
+  conditions?: string[];
+  medications?: string[];
+}
+
+export type AviRequest =
+  | { kind: "messages"; messages: ChatTurn[]; patient: AviPatient; allergyNotes: string[] }
+  | { kind: "multipart"; prompt: string; patient: AviPatient; allergyNotes: string[] };
+
+const cleanList = (xs?: string[]) => (xs ?? []).map((x) => (x ?? "").trim()).filter(Boolean);
+
+/** Builds the patient object from held profile data; empty fields are omitted (allergies always present). */
+export function buildAviPatient(profile?: Partial<PatientHealthProfile>): AviPatient {
+  const p = profile ?? {};
+  const out: AviPatient = { allergies: cleanList(p.allergies) };
+  if (p.name?.trim()) out.name = p.name.trim();
+  if (typeof p.age === "number" && p.age > 0) out.age = p.age;
+  if (p.gender?.trim()) out.gender = p.gender.trim();
+  const conditions = cleanList(p.chronicConditions);
+  if (conditions.length) out.conditions = conditions;
+  const medications = cleanList(p.activeMedications);
+  if (medications.length) out.medications = medications;
+  return out;
+}
+
+/**
+ * Builds the Avi request. No system message or base prompt: the server owns the safety prompt.
+ * Text turns: JSON `messages` (sanitized prior turns + the raw new question last) + `patient`.
+ * Image turns: multipart `prompt` = current question only + `patient`; no history.
+ * R-9 allergy notes are still computed client-side from the new message and current profile.
+ */
+export function buildAviRequest(opts: {
+  userText: string;
+  includeHealthProfile: boolean;
+  profile?: Partial<PatientHealthProfile>;
+  history: ChatTurn[];
+  hasImage: boolean;
+}): AviRequest {
+  const patient = buildAviPatient(opts.includeHealthProfile ? opts.profile : undefined);
+  const allergyNotes = opts.includeHealthProfile
+    ? unlistedAllergyNotes(opts.userText.trim(), opts.profile?.allergies ?? [])
+    : [];
+  const question = opts.userText.trim();
+  if (opts.hasImage) {
+    return { kind: "multipart", prompt: question, patient, allergyNotes };
+  }
+  return {
+    kind: "messages",
+    messages: [
+      ...opts.history.filter((t) => t.role === "user" || t.role === "assistant"),
+      { role: "user", content: question },
+    ],
+    patient,
+    allergyNotes,
+  };
 }
 
 const RECORD_FIELD_RE =
@@ -237,12 +347,15 @@ export interface ParsedAviResponse {
  * model reasoning (<thought>...</thought> or <thinking>...</thinking>)
  * from the final patient-facing answer for collapsible Gemini/Claude-style UI.
  */
-export function parseAviResponse(rawText: string): ParsedAviResponse {
+export function parseAviResponse(
+  rawText: string,
+  opts: { streaming?: boolean } = {}
+): ParsedAviResponse {
   if (!rawText) {
     return { thinking: "", answer: "", isThinking: false };
   }
 
-  let text = rawText;
+  let text = sanitizeAviOutput(rawText, opts);
 
   // 1. Strip leaked [CONTEXT] ... [/CONTEXT] or echoed system prompt blocks
   text = text.replace(/\[CONTEXT[^\]]*\][\s\S]*?\[\/CONTEXT\]/gi, "");
@@ -284,9 +397,136 @@ export function parseAviResponse(rawText: string): ParsedAviResponse {
     answer = answer.slice(0, openMatch.index);
   }
 
+  answer = answer.trim();
+  if (!answer && !isThinking && !opts.streaming) answer = AVI_EMPTY_FALLBACK;
+
   return {
     thinking: thoughtParts.join("\n\n").trim(),
-    answer: answer.trim(),
+    answer,
     isThinking,
   };
+}
+
+// ─── Output sanitizer (raw model channels / tags) ───────────────────────────
+
+export const AVI_EMPTY_FALLBACK = "I couldn't answer that, please try again.";
+
+const THOUGHT_OPEN = "<unused94>";
+const THOUGHT_CLOSE = "<unused95>";
+const CHECKLIST_LINE_RE = /^[ \t]*(?:[#>*_ \t]*)(?:Constraint Checklist|Confidence Score|Self-?check|Checklist)\b/im;
+const META_LINE_RE = /^[ \t]*(?:[*_]*Confidence(?: Score)?[*_]*\s*:.*|N\/A\s*\(.*\)[ \t]*)$/gim;
+
+/**
+ * Removes model-internal output (thought channel, special tokens, wrapper tags,
+ * self-check tails) from Avi text. Pure; call on the accumulated buffer on every
+ * streaming render and once on the final text.
+ */
+export function sanitizeAviOutput(text: string, opts: { streaming?: boolean } = {}): string {
+  if (!text || !text.trim()) return "";
+  const streaming = !!opts.streaming;
+  let out = text;
+
+  // 1. Thought channel: closed blocks, then an unclosed one (hidden while streaming,
+  //    dropped at the end — text before it is kept either way).
+  while (true) {
+    const start = out.indexOf(THOUGHT_OPEN);
+    if (start === -1) break;
+    const end = out.indexOf(THOUGHT_CLOSE, start + THOUGHT_OPEN.length);
+    if (end === -1) {
+      out = out.slice(0, start);
+      break;
+    }
+    out = out.slice(0, start) + out.slice(end + THOUGHT_CLOSE.length);
+  }
+
+  // 2. Remaining special tokens.
+  out = out.replace(/<unused\d+>/g, "");
+  out = out.replace(/<start_of_turn>(?:model|user)?/g, "");
+  out = out.replace(/<(?:end_of_turn|eos|bos)>/g, "");
+
+  // 3. Wrapper tags (keep inner text).
+  out = out.replace(/\[\/?Response\]/gi, "").replace(/<\/?response>/gi, "");
+
+  // 4. While streaming, hide a half-received tag at the tail ("<unus", "[/Resp").
+  if (streaming) {
+    out = out.replace(/<[\w\/]{0,20}$/, "").replace(/\[\/?[A-Za-z]{0,9}$/, "");
+  }
+
+  // 5. Explicit leading "Thought:"/"Thinking:" block: drop through the first blank line
+  //    that is followed by a non-list paragraph (the real answer).
+  const label = out.match(/^\s*(?:\*\*)?(?:Thought|Thinking)(?:\*\*)?\s*:/i);
+  if (label) {
+    const rest = out.slice(label[0].length);
+    const re = /\n[ \t]*\n(?=[ \t]*(?!\d+[.)]\s|[-*•]\s)\S)/g;
+    const m = re.exec(rest);
+    out = m ? rest.slice(m.index + m[0].length) : "";
+  }
+
+  // 6. Self-check tail and stray meta lines.
+  const tail = out.match(CHECKLIST_LINE_RE);
+  if (tail && tail.index !== undefined) out = out.slice(0, tail.index);
+  out = out.replace(META_LINE_RE, "");
+
+  // 7. Whitespace.
+  out = out.replace(/\n{3,}/g, "\n\n").trim();
+
+  if (!out && !streaming) return AVI_EMPTY_FALLBACK;
+  return out;
+}
+
+// ─── Conversation history (short follow-ups) ─────────────────────────────────
+
+export interface HistoryMessage {
+  role: string; // "user" | "assistant" | "error"
+  content: string;
+  isStreaming?: boolean;
+}
+
+export const HISTORY_MAX_MESSAGES = 6;
+export const HISTORY_MAX_PER_ROLE = 3;
+export const HISTORY_MAX_CHARS_PER_MSG = 350;
+export const HISTORY_BUDGET_CHARS = 1800;
+export const HISTORY_INSTRUCTION =
+  "Use the conversation so far to understand short follow-ups. Answer only the latest question. Do not repeat earlier answers or greetings.";
+
+function truncateForHistory(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > HISTORY_MAX_CHARS_PER_MSG
+    ? flat.slice(0, HISTORY_MAX_CHARS_PER_MSG - 1).trimEnd() + "…"
+    : flat;
+}
+
+/**
+ * Picks recent role-tagged turns from the current conversation (messages oldest first).
+ * Text only, sanitized; returns [] when there is no usable history.
+ */
+export function buildConversationHistory(messages: HistoryMessage[], newUserText: string): ChatTurn[] {
+  const usable: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const m of messages) {
+    if (m.isStreaming) continue;
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    const raw = m.role === "assistant" ? sanitizeAviOutput(m.content || "") : (m.content || "").trim();
+    if (!raw || raw === AVI_EMPTY_FALLBACK) continue;
+    usable.push({ role: m.role, text: truncateForHistory(raw) });
+  }
+
+  // Never repeat the question being asked now (e.g. a retry already shown on screen).
+  const newest = truncateForHistory(newUserText || "");
+  const last = usable[usable.length - 1];
+  if (last && last.role === "user" && last.text === newest) usable.pop();
+
+  const picked: typeof usable = [];
+  const counts = { user: 0, assistant: 0 };
+  for (let i = usable.length - 1; i >= 0 && picked.length < HISTORY_MAX_MESSAGES; i--) {
+    const m = usable[i];
+    if (counts[m.role] >= HISTORY_MAX_PER_ROLE) continue;
+    counts[m.role] += 1;
+    picked.unshift(m);
+  }
+
+  // Drop oldest first until the total fits the budget.
+  let turns: ChatTurn[] = picked.map((m) => ({ role: m.role, content: m.text }));
+  const total = (t: ChatTurn[]) => t.reduce((n, m) => n + m.content.length, 0);
+  while (turns.length && total(turns) > HISTORY_BUDGET_CHARS) turns = turns.slice(1);
+  return turns;
 }

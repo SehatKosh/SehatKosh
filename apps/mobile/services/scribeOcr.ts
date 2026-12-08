@@ -1,6 +1,26 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
+import {
+  mapHttpError,
+  MSG,
+  runOcrJobCore,
+  RunOcrJobOptions,
+  ScribeOcrError,
+  ScribeOcrResult,
+} from "./scribeJob";
+
+export {
+  formatOcrProgress,
+  isAbortError,
+  ScribeOcrError,
+} from "./scribeJob";
+export type {
+  OcrProgress,
+  RunOcrJobOptions,
+  ScribeErrorCode,
+  ScribeOcrResult,
+} from "./scribeJob";
 
 export const SCRIBE_URL_STORAGE_KEY = "@sehatkosh/scribe_server_url";
 export const SCRIBE_KEY_STORAGE_KEY = "@sehatkosh/scribe_api_key";
@@ -19,39 +39,6 @@ const RETRY_BACKOFF_MS = [3_000, 6_000] as const;
 const MAX_DIMENSION_STANDARD = 2048;
 const MAX_DIMENSION_AGGRESSIVE = 1600;
 const MIN_LEGIBLE_DIMENSION = 1200;
-
-export type ScribeErrorCode =
-  | "empty_file"
-  | "image_too_small"
-  | "unauthorized"
-  | "file_too_large"
-  | "invalid_image"
-  | "unsupported_format"
-  | "validation_error"
-  | "model_error"
-  | "model_unavailable"
-  | "model_timeout"
-  | "network_error"
-  | "unknown_error";
-
-export class ScribeOcrError extends Error {
-  code: ScribeErrorCode;
-  status: number;
-  retryable: boolean;
-
-  constructor(
-    message: string,
-    code: ScribeErrorCode,
-    status = 0,
-    retryable = false
-  ) {
-    super(message);
-    this.name = "ScribeOcrError";
-    this.code = code;
-    this.status = status;
-    this.retryable = retryable;
-  }
-}
 
 export interface ScribeConfig {
   baseUrl: string;
@@ -73,15 +60,6 @@ export interface PreparedScribeImage {
   width: number;
   height: number;
   sizeBytes: number;
-}
-
-export interface ScribeOcrResult {
-  requestId: string;
-  text: string;
-  model: string;
-  truncated: boolean;
-  processingMs: number;
-  imageSize?: { width: number; height: number } | number;
 }
 
 // ─── Config Getters & Setters ────────────────────────────────────────────────
@@ -307,114 +285,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function mapHttpError(
-  status: number,
-  body: Record<string, unknown> | null,
-  rawText: string
-): ScribeOcrError {
-  const apiCode =
-    typeof body?.error === "string"
-      ? body.error
-      : typeof body?.code === "string"
-      ? body.code
-      : "";
-  const detail =
-    typeof body?.detail === "string"
-      ? body.detail
-      : typeof body?.message === "string"
-      ? body.message
-      : rawText;
-
-  if (
-    status === 400 ||
-    apiCode === "empty_file" ||
-    apiCode === "image_too_small"
-  ) {
-    const code: ScribeErrorCode =
-      apiCode === "image_too_small" ? "image_too_small" : "empty_file";
-    return new ScribeOcrError(
-      "Photo is empty or too small. Please retake a clear photo.",
-      code,
-      status,
-      false
-    );
-  }
-
-  if (status === 401 || apiCode === "unauthorized") {
-    return new ScribeOcrError(
-      "Invalid or missing Scribe API Key. Check Server Settings.",
-      "unauthorized",
-      401,
-      false
-    );
-  }
-
-  if (status === 413 || apiCode === "file_too_large") {
-    return new ScribeOcrError(
-      "Image exceeds 10 MB limit.",
-      "file_too_large",
-      413,
-      false
-    );
-  }
-
-  if (
-    status === 415 ||
-    apiCode === "invalid_image" ||
-    apiCode === "unsupported_format"
-  ) {
-    return new ScribeOcrError(
-      "Unsupported file format. Please select a valid photo or PDF.",
-      apiCode === "unsupported_format" ? "unsupported_format" : "invalid_image",
-      415,
-      false
-    );
-  }
-
-  if (status === 422) {
-    return new ScribeOcrError(
-      "Invalid request payload (missing image field).",
-      "validation_error",
-      422,
-      false
-    );
-  }
-
-  if (status === 502 || apiCode === "model_error") {
-    return new ScribeOcrError(
-      detail || "Scribe OCR model encountered an inference error.",
-      "model_error",
-      502,
-      true
-    );
-  }
-
-  if (status === 503 || apiCode === "model_unavailable") {
-    return new ScribeOcrError(
-      detail || "Scribe OCR model is warming up or busy.",
-      "model_unavailable",
-      503,
-      true
-    );
-  }
-
-  if (status === 504 || apiCode === "model_timeout") {
-    return new ScribeOcrError(
-      detail || "Scribe OCR model timed out while reading the document.",
-      "model_timeout",
-      504,
-      true
-    );
-  }
-
-  return new ScribeOcrError(
-    detail || `Scribe OCR failed with HTTP ${status}`,
-    "unknown_error",
-    status,
-    false
-  );
-}
-
 class ScribeTimeoutError extends Error {
   constructor() {
     super("Scribe OCR request timed out.");
@@ -491,7 +361,7 @@ async function sendOcrRequest(
 
     const ok = res.status >= 200 && res.status < 300;
     if (!ok) {
-      throw mapHttpError(res.status, body, rawText);
+      throw mapHttpError(res.status, body);
     }
 
     if (!body || typeof body.text !== "string") {
@@ -522,10 +392,7 @@ async function sendOcrRequest(
     }
     const isAbort = (err as Error)?.name === "AbortError";
     throw new ScribeOcrError(
-      isAbort
-        ? `Scribe OCR request timed out after ${Math.round(SCRIBE_TIMEOUT_MS / 1000)}s.`
-        : (err as Error)?.message ||
-          "Network error connecting to Scribe OCR service.",
+      isAbort ? MSG.tooSlow : MSG.offline,
       isAbort ? "model_timeout" : "network_error",
       isAbort ? 504 : 0,
       true
@@ -535,7 +402,57 @@ async function sendOcrRequest(
 
 // ─── Main OCR Client Entrypoint ──────────────────────────────────────────────
 
-export async function recognizeImageWithScribe(
+/**
+ * Scribe v1.1 job-queue OCR: POST /ocr/jobs, poll until done, DELETE on abort.
+ * Falls back to the legacy single POST /ocr when the server answers 404/405.
+ * Job/request ids are only logged, never returned for storage.
+ */
+export async function runOcrJob(
+  uri: string,
+  opts: RunOcrJobOptions = {}
+): Promise<ScribeOcrResult> {
+  const { baseUrl, apiKey } = await getScribeConfig();
+  const result = await runOcrJobCore(
+    {
+      baseUrl,
+      apiKey,
+      prepare: async (compressed) => {
+        const prepared = await prepareImageForScribe(uri, compressed);
+        return {
+          uri: await ensureFileUri(prepared),
+          name: prepared.name,
+          type: prepared.type,
+        };
+      },
+      legacy: () => recognizeImageWithScribeLegacy(uri),
+      upload: async ({ url, file, headers }) => {
+        // Native multipart (same as legacy POST /ocr); avoids "Unsupported FormDataPart".
+        const res = await FileSystem.uploadAsync(url, file.uri, {
+          httpMethod: "POST",
+          uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+          fieldName: "image",
+          mimeType: file.type,
+          headers,
+        });
+        return { status: res.status, body: res.body ?? "", headers: res.headers ?? {} };
+      },
+    },
+    opts
+  );
+  if (result.requestId) console.log(`[scribeOcr] request ${result.requestId}`);
+  return { ...result, requestId: "" };
+}
+
+/** Kept for existing callers; now runs the v1.1 job flow. */
+export function recognizeImageWithScribe(
+  uri: string,
+  opts: RunOcrJobOptions = {}
+): Promise<ScribeOcrResult> {
+  return runOcrJob(uri, opts);
+}
+
+/** Legacy single-shot POST /ocr (servers older than 1.1). */
+async function recognizeImageWithScribeLegacy(
   uri: string
 ): Promise<ScribeOcrResult> {
   const { baseUrl, apiKey } = await getScribeConfig();

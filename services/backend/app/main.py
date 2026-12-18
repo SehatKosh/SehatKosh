@@ -35,8 +35,6 @@ async def _seed_profiles_on_startup() -> None:
     from app.core.database import AsyncSessionLocal
     from app.services.profile_seed import seed_demo_profiles
 
-import utils.transport
-import utils.session
     async def _run() -> None:
         async with AsyncSessionLocal() as session:
             await seed_demo_profiles(session)

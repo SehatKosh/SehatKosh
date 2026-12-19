@@ -37,6 +37,7 @@ async def _seed_profiles_on_startup() -> None:
 
 
 
+
     async def _run() -> None:
         async with AsyncSessionLocal() as session:
             await seed_demo_profiles(session)

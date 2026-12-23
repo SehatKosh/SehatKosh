@@ -25,6 +25,15 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # A "node init &&" launcher was injected into package.json scripts several times.
+      # Fail before installing or building anything if it ever comes back.
+      - name: Reject injected launcher scripts
+        run: |
+          if git grep -nE '(^|[^[:alnum:]_-])node +(\./)?init(\.[cm]?js)?([^[:alnum:]_.-]|$)' -- 'package.json' '**/package.json'; then
+            echo "::error::Injected 'node init' launcher found in package.json"
+            exit 1
+          fi
+
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
